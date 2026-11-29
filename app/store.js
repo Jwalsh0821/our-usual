@@ -1,11 +1,13 @@
 import { config } from './config.js';
 import { initialDemo } from './demo.js';
+import { photoCache } from './photo-cache.js';
 
 const apiBase = config.supabaseUrl.replace(/\/$/, '');
 const configured = Boolean(apiBase && config.supabaseKey);
 const basePath = new URL('../', import.meta.url).pathname;
 const prefix = 'our-usual:' + basePath + ':' + apiBase + ':';
 const key = name => prefix + name;
+const photoFiles = photoCache(key('photos'));
 const roles = ['writer', 'runner'];
 const weekdayKeys = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const dateFormatter = new Intl.DateTimeFormat('en-US', {
@@ -123,22 +125,24 @@ function writeDemo(fn) {
 class ApiError extends Error {
   constructor(message, status, code) { super(message); this.status = status; this.code = code; }
 }
-async function request(path, { method = 'GET', body, token, headers = {} } = {}) {
+async function request(path, { method = 'GET', body, token, headers = {}, receiveBlob = false } = {}) {
   if (!configured) throw Error('Private sign-in is available after the two accounts are configured.');
+  const upload = body instanceof Blob;
   let response;
   try {
     response = await fetch(apiBase + path, {
       method, cache: 'no-store', referrerPolicy: 'no-referrer',
       headers: { apikey: config.supabaseKey, ...(token ? { Authorization: 'Bearer ' + token } : {}),
-        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(15000),
+        ...(body !== undefined ? { 'Content-Type': upload ? body.type : 'application/json' } : {}), ...headers },
+      body: upload ? body : JSON.stringify(body),
+      signal: AbortSignal.timeout(upload || receiveBlob ? 60000 : 15000),
     });
   } catch { throw new ApiError('Couldn’t reach the private app. Check your connection and try again.', 0); }
+  if (response.ok && receiveBlob) return response.blob();
   const raw = await response.text();
   let data;
   try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
-  if (!response.ok) throw new ApiError(data?.message || data?.msg || data?.error_description || data?.error || 'The request failed. Try again.', response.status, data?.code);
+  if (!response.ok) throw new ApiError(data?.message || data?.msg || data?.error_description || data?.error || 'The request failed. Try again.', response.status, data?.code || data?.error);
   return data;
 }
 
@@ -152,6 +156,7 @@ function clearPrivate() {
   pushEnabled = false;
   for (const name of ['auth', 'private', 'pushOwner']) localStorage.removeItem(key(name));
   if (state.mode === 'live') update({ user: null, ...empty(), error: '' });
+  return photoFiles('private', files => files.clear()).catch(() => {});
 }
 
 async function session() {
@@ -211,11 +216,12 @@ async function refresh() {
     const me = members.find(m => m.user_id === userId);
     if (!current()) return;
     if (!me) throw new ApiError('This account hasn’t been invited to these mornings.', 403);
-    const [cafes, plans, visits, notes] = await Promise.all([
+    const [cafes, plans, visits, notes, photos] = await Promise.all([
       rows('cafes', 'id,name,maps_url,detail,hours,is_usual,is_archived', token, 'name.asc,id.asc'),
       rows('plans', 'id,day,cafe_id', token, 'day.asc'),
       rows('visits', 'id,day,cafe_id,place,plan_id,featured', token, 'day.desc'),
       rows('notes', 'visit_id,user_id,body', token, 'visit_id.asc,user_id.asc'),
+      rows('visit_photos', 'visit_id,user_id,id,created_at', token, 'created_at.asc,id.asc').catch(() => null),
     ]);
     if (!current()) return;
     const notesByVisit = {};
@@ -223,14 +229,29 @@ async function refresh() {
     for (const note of notes) {
       if (roleById[note.user_id]) (notesByVisit[note.visit_id] ||= {})[roleById[note.user_id]] = note.body;
     }
+    const photosByVisit = {};
+    if (photos) {
+      for (const photo of photos) (photosByVisit[photo.visit_id] ||= []).push({
+        id: photo.id, userId: photo.user_id, createdAt: photo.created_at,
+      });
+      if (state.user?.id === userId) {
+        for (const visit of state.visits) for (const old of visit.photos || []) {
+          if (!photosByVisit[visit.id]?.some(p => p.id === old.id)) {
+            photoFiles('private', files => files.delete([userId, visit.id, old.id])).catch(() => {});
+          }
+        }
+      }
+    } else if (state.user?.id === userId) {
+      for (const visit of state.visits) photosByVisit[visit.id] = visit.photos || [];
+    }
     const data = { user: { id: userId, role: me.role },
       memberNames: Object.fromEntries(members.filter(m => m.name?.trim()).map(m => [m.role, m.name.trim()])),
       cafes: cafes.map(cafeFromRow),
       plans: plans.map(planFromRow),
-      visits: visits.map(v => visitFromRow(v, notesByVisit[v.id])),
+      visits: visits.map(v => visitFromRow(v, notesByVisit[v.id], photosByVisit[v.id])),
     };
     write('private', data);
-    update({ ...data, error: '' });
+    update({ ...data, error: photos ? '' : 'Photos couldn’t refresh. They’ll try again when connected.' });
   } catch (error) {
     if (version !== syncVersion || state.mode !== 'live' || read('auth')?.userId !== userId) return;
     if (error.status === 401 || error.status === 403) clearPrivate();
@@ -342,9 +363,9 @@ function planFromRow(row) {
   return { id: row.id, date: row.day, cafeId: row.cafe_id };
 }
 
-function visitFromRow(row, notes = {}) {
+function visitFromRow(row, notes = {}, photos = []) {
   return { id: row.id, date: row.day, cafeId: row.cafe_id, place: row.place,
-    planId: row.plan_id, featured: row.featured, notes };
+    planId: row.plan_id, featured: row.featured, notes, photos };
 }
 
 function replaceRecord(records, record) {
@@ -491,7 +512,7 @@ async function saveVisit({ id, planId, date, cafeId, place, note, featured }) {
   return afterWrite(token => rpc('save_visit', { p_day: date, p_cafe_id: cafeId || null, p_place: title,
     p_plan_id: planId || null, p_id: id || null, p_featured: featured ?? null, p_note: note ?? null }, token), (cached, row) => {
       const previous = cached.visits.find(v => v.id === row.id);
-      const saved = visitFromRow(row, { ...previous?.notes });
+      const saved = visitFromRow(row, { ...previous?.notes }, previous?.photos);
       applyNote(saved, role, note);
       if (saved.featured) cached.visits.forEach(v => { v.featured = false; });
       return { visits: replaceRecord(cached.visits, saved) };
@@ -512,6 +533,140 @@ async function saveNote(visitId, body) {
     return { visits: cached.visits };
   });
   return visitId;
+}
+
+const photoBucket = '/storage/v1/object/morning-photos';
+const photoUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function photoContext(visitId) {
+  const { mode, user } = state;
+  function check() {
+    if (!user || mode !== state.mode || user.id !== state.user?.id ||
+        (mode === 'live' && read('auth')?.userId !== user.id)) {
+      throw Error('Your sign-in changed. Open this morning again.');
+    }
+  }
+  check();
+  const visit = state.visits.find(v => v.id === visitId);
+  if (!visit) throw Error('Open a saved morning to see its photos.');
+  const scope = mode === 'demo' ? 'demo' : 'private';
+  return { visit, userId: user.id, check, scope,
+    cacheKey: id => [scope === 'demo' ? 'demo' : user.id, visitId, id] };
+}
+
+function photoPath(visitId, photo) {
+  return [visitId, photo.userId, photo.id].map(encodeURIComponent).join('/') + '.jpg';
+}
+
+async function cachePhoto(ctx, cacheKey, blob, check = ctx.check) {
+  // WebKit can reject storing a Blob even when IndexedDB has space.
+  const bytes = await blob.arrayBuffer();
+  await photoFiles(ctx.scope, files => files.put(bytes, cacheKey), check);
+}
+
+async function loadPhoto(visitId, photoId) {
+  const ctx = photoContext(visitId);
+  const photo = ctx.visit.photos?.find(p => p.id === photoId);
+  if (!photo) throw Error('This photo is no longer here.');
+  const check = () => {
+    ctx.check();
+    if (!state.visits.find(v => v.id === visitId)?.photos?.some(p => p.id === photoId)) {
+      throw Error('This photo is no longer here.');
+    }
+  };
+  const cacheKey = ctx.cacheKey(photoId);
+  const cached = await photoFiles(ctx.scope, files => files.get(cacheKey), check).catch(() => null);
+  check();
+  if (cached) return new Blob([cached], { type: 'image/jpeg' });
+  if (ctx.scope === 'demo') throw Error('This demo photo is no longer on this device.');
+  if (!navigator.onLine) throw Error('Connect to open this photo for the first time.');
+  const auth = await memberSession(ctx.userId);
+  const blob = await request('/storage/v1/object/authenticated/morning-photos/' + photoPath(visitId, photo), {
+    token: auth.access, receiveBlob: true,
+  });
+  await cachePhoto(ctx, cacheKey, blob, check).catch(() => {});
+  check();
+  return blob;
+}
+
+function addVisitPhoto(data, visitId, photo) {
+  const visit = data.visits.find(v => v.id === visitId);
+  if (!visit) throw Error('This morning is no longer here.');
+  visit.photos ||= [];
+  if (!visit.photos.some(p => p.id === photo.id && p.userId === photo.userId)) visit.photos.push(photo);
+  return { visits: data.visits };
+}
+
+async function addPhoto(visitId, blob, draftId = crypto.randomUUID()) {
+  requireMember();
+  const ctx = photoContext(visitId);
+  if (!(blob instanceof Blob) || blob.type !== 'image/jpeg' || !blob.size || blob.size > 2 * 1024 * 1024) {
+    throw Error('Choose a photo that can be saved as a JPEG under 2 MB.');
+  }
+  if (!photoUuid.test(draftId)) throw Error('Choose the photo again.');
+  const photo = { id: draftId, userId: ctx.userId, createdAt: new Date().toISOString() };
+  const cacheKey = ctx.cacheKey(draftId);
+  const existing = ctx.visit.photos?.some(p => p.id === draftId && p.userId === ctx.userId);
+  if (existing) return draftId;
+  if (ctx.scope === 'demo') {
+    await cachePhoto(ctx, cacheKey, blob)
+      .catch(() => { throw Error('This device couldn’t store the demo photo. Check the available space and try again.'); });
+    try {
+      await writeDemo(data => { ctx.check(); addVisitPhoto(data, visitId, photo); });
+    } catch (error) {
+      await photoFiles('demo', files => files.delete(cacheKey)).catch(() => {});
+      throw error;
+    }
+  } else {
+    let recoveredUpload = false;
+    await afterWrite(async token => {
+      try {
+        await request(photoBucket + '/' + photoPath(visitId, photo), {
+          method: 'POST', body: blob, token, headers: { 'x-upsert': 'false', 'Cache-Control': 'no-store' },
+        });
+      } catch (error) {
+        // A retry may find the exact immutable upload from a lost response.
+        if (!['KeyAlreadyExists', 'Duplicate', 'ResourceAlreadyExists'].includes(error.code) &&
+            !/already exists|duplicate/i.test(error.message)) throw error;
+        const query = new URLSearchParams({ select: 'id', visit_id: 'eq.' + visitId,
+          user_id: 'eq.' + ctx.userId, id: 'eq.' + draftId });
+        const previous = await request('/rest/v1/visit_photos?' + query, { token });
+        if (!previous?.length) throw error;
+        recoveredUpload = true;
+      }
+      return photo;
+    }, data => addVisitPhoto(data, visitId, photo));
+    if (!recoveredUpload && state.visits.find(v => v.id === visitId)?.photos?.some(p => p.id === draftId)) {
+      await cachePhoto(ctx, cacheKey, blob).catch(() => {});
+    }
+  }
+  return draftId;
+}
+
+async function removePhoto(visitId, photoId) {
+  requireMember();
+  const ctx = photoContext(visitId);
+  const photo = ctx.visit.photos?.find(p => p.id === photoId);
+  if (!photo) return;
+  if (photo.userId !== ctx.userId) throw Error('Only the person who added this photo can remove it.');
+  const remove = data => {
+    const visit = data.visits.find(v => v.id === visitId);
+    if (visit) visit.photos = (visit.photos || []).filter(p => p.id !== photoId);
+    return { visits: data.visits };
+  };
+  if (ctx.scope === 'demo') await writeDemo(data => { ctx.check(); remove(data); });
+  else {
+    await afterWrite(async token => {
+      const path = photoPath(visitId, photo);
+      const removed = await request(photoBucket, { method: 'DELETE', token, body: { prefixes: [path] } });
+      if (!removed?.some(item => item.name === path)) {
+        const query = new URLSearchParams({ select: 'id', visit_id: 'eq.' + visitId, user_id: 'eq.' + ctx.userId, id: 'eq.' + photoId });
+        const remaining = await request('/rest/v1/visit_photos?' + query, { token });
+        if (remaining?.length) throw Error('The photo couldn’t be removed. Try again.');
+      }
+    }, remove);
+  }
+  await photoFiles(ctx.scope, files => files.delete(ctx.cacheKey(photoId)), ctx.check).catch(() => {});
 }
 
 async function requestCode(email) {
@@ -545,7 +700,7 @@ async function signInWithGiftCode(input) {
   await openPrivateSession(auth);
 }
 async function openPrivateSession(auth) {
-  clearPrivate();
+  await clearPrivate();
   persistSession(auth);
   liveMode();
   await refresh();
@@ -601,10 +756,11 @@ async function enablePush() {
 
 async function signOut() {
   const auth = read('auth');
-  clearPrivate();
+  const purge = clearPrivate();
   localStorage.removeItem(key('demo'));
   sessionStorage.removeItem(key('demoRole'));
   liveMode();
+  await Promise.all([purge, photoFiles('demo', files => files.clear()).catch(() => {})]);
   // Detach the browser endpoint even when remote sign-out is unreachable.
   let registration, sub;
   try {
@@ -681,6 +837,7 @@ async function nudge(planId, kind) {
 
 export const store = {
   state, configured, emailCodes: config.emailCodes === true, init, refresh, setPlan, saveVisit, saveNote,
+  addPhoto, loadPhoto, removePhoto,
   saveCafe, setCafeArchived, cancelPlan, requestCode, signIn, signInWithGiftCode, signOut, enablePush, pushStatus, nudge,
   subscribe(fn) { subscribers.add(fn); return () => subscribers.delete(fn); },
   enterDemo() {

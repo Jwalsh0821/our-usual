@@ -10,6 +10,10 @@ Each 20-character code is generated locally with 100 bits of randomness. The pri
 
 Each database migration runs in a transaction. The CLI tracks which migrations it has applied, so future `db push` runs apply only new versions. The two unique account slots both have access to the same nudge options. Notes are tied to the authenticated author's UUID.
 
+## Morning photos
+
+Migration `202611280005_morning_photos.sql` creates a private Supabase Storage bucket. The two approved accounts can read photos from saved mornings, and each person can add and remove their own. The app resizes pictures and re-encodes them as JPEGs before upload, discarding the original filenames and embedded camera metadata. Pictures opened on a phone can be read offline there. Signing out clears that phone’s private photo cache.
+
 ## Web Push (optional)
 
 Start here after the app is live and both gift codes work. Messages sharing works with the two required public variables alone. To turn on lock-screen notifications:

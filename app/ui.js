@@ -1,5 +1,6 @@
 import { cafeSearchUrl, greetingNY, nextMorningNY, openingTime, shareNudge, store, todayNY } from './store.js';
 import { icon, postmark, stamp, sunburst } from './graphics.js';
+import { preparePhoto } from './photo.js';
 
 const dateFormat = (day, opts) =>
   new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', ...opts }).format(new Date(day + 'T12:00:00Z'));
@@ -58,6 +59,18 @@ const main = document.querySelector('#main'),
   panel = document.querySelector('#sheet-content');
 const pageStatus = document.createElement('div');
 let lastStatus = '', sheetDetail = null, lastSheetMarkup = '', lastShell = '';
+let selectedPhotoId = null, panelPhotoUrl = '';
+const photoDrafts = new WeakMap();
+function clearPanelPhoto() {
+  if (panelPhotoUrl) URL.revokeObjectURL(panelPhotoUrl);
+  panelPhotoUrl = '';
+}
+function displayPhoto(image, blob) {
+  clearPanelPhoto();
+  panelPhotoUrl = URL.createObjectURL(blob);
+  image.src = panelPhotoUrl;
+  image.hidden = false;
+}
 function navs() {
   return [['today', 'sun', 'Today'], ['mornings', 'book', 'Our mornings'], ['places', 'pin', 'Places']].map((
     [key, mark, name],
@@ -299,6 +312,8 @@ function render() {
     view.automaticDate = true;
   }
   if (oldUser && oldUser !== identity) {
+    selectedPhotoId = null;
+    clearPanelPhoto();
     if (sheet.open) sheet.close();
     shareText = '';
     pickerContext = null;
@@ -372,9 +387,10 @@ function openSheet(title, body, kicker = '', detail = null) {
   }
   sheetDetail = detail;
   lastSheetMarkup = detail ? markup : '';
+  clearPanelPhoto();
   panel.innerHTML = markup;
   sheet.scrollTop = scrollTop;
-  const nextFocus = focusedAction && [...panel.querySelectorAll('[data-action]')]
+  const nextFocus = focusedAction && [...panel.querySelectorAll('[data-action]:not(:disabled)')]
     .find(button => button.dataset.action === focusedAction);
   (nextFocus || panel.querySelector('#sheet-title')).focus({ preventScroll: true });
 }
@@ -387,6 +403,7 @@ function notify(text) {
 }
 sheet.addEventListener('close', () => {
   if (sheet.open) return;
+  clearPanelPhoto();
   sheetDetail = null;
   lastSheetMarkup = '';
   panel.innerHTML = '';
@@ -408,6 +425,49 @@ const errorsHtml = '<p class="form-error" role="alert"></p>';
 const submit = (label) =>
   `${errorsHtml}<button class="primary full" type="submit">${label} ${icon('right', 16)}</button>`;
 const days = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+function visitPicture(v) {
+  const photos = v.photos || [];
+  if (!photos.length) {
+    return `<div class="visit-print" aria-hidden="true"><img class="visit-scene" src="./assets/village-cafe.webp" alt="">${postmark()}</div>`;
+  }
+  const index = Math.max(0, photos.findIndex(photo => photo.id === selectedPhotoId));
+  const photo = photos[index];
+  const turn = (direction, adjacent) => `<button type="button" class="icon-button photo-turn" data-action="${direction.toLowerCase()}-photo"
+    data-id="${h(adjacent?.id)}" aria-label="${direction} photo" ${adjacent ? '' : 'disabled'}>${
+      icon(direction === 'Previous' ? 'back' : 'right', 17)
+    }</button>`;
+  const pages = photos.length > 1
+    ? `<div class="photo-pages">${turn('Previous', photos[index - 1])}<span>${index + 1} of ${photos.length}</span>${turn('Next', photos[index + 1])}</div>`
+    : '';
+  return `<figure class="memory-photo" data-photo-id="${h(photo.id)}">
+    <div class="photo-frame"><img hidden alt="${h('Photo from ' + placeName(v) + ' on ' + fullDate(v.date))}">
+      <p role="status">Opening photo…</p></div>
+    <figcaption>${pages}${photo.userId === state.user.id ? action('remove-photo', 'Remove photo', 'text-link', photo.id) : ''}</figcaption>
+  </figure>`;
+}
+async function loadVisitPicture(id) {
+  const frame = panel.querySelector('.memory-photo');
+  if (!frame || frame.dataset.loading || (frame.dataset.failed && !state.online)) return;
+  const image = frame.querySelector('img');
+  if (!image.hidden) return;
+  frame.dataset.loading = 'true';
+  const owner = oldUser, caption = frame.querySelector('[role="status"]');
+  try {
+    const blob = await store.loadPhoto(id, frame.dataset.photoId);
+    if (frame.isConnected && sheet.open && oldUser === owner) {
+      displayPhoto(image, blob);
+      caption.hidden = true;
+    }
+  } catch (error) {
+    if (frame.isConnected && sheet.open && oldUser === owner) {
+      caption.textContent = error.message || 'Couldn’t open this photo.';
+      frame.dataset.failed = 'true';
+      if (state.online) caption.insertAdjacentHTML('beforeend', action('retry-photo', 'Try again', 'text-link', id));
+    }
+  } finally {
+    delete frame.dataset.loading;
+  }
+}
 function openVisit(id) {
   const v = visit(id);
   if (!v) return;
@@ -419,10 +479,10 @@ function openVisit(id) {
   ).join('');
   openSheet(
     placeName(v),
-    `<div class="visit-print" aria-hidden="true"><img class="visit-scene" src="./assets/village-cafe.webp" alt="">${postmark()}</div>
+    `${visitPicture(v)}
     <p class="info-line">${icon('calendar', 16)} ${fullDate(v.date)}</p>${notes}<div class="actions">${
       action('note', v.notes[state.user.role] ? 'Edit your note' : 'Add a note', 'secondary', id)
-    }${action('edit-visit', 'Edit morning', 'secondary', id)}</div>${
+    }${action('add-photo', 'Add a photo', 'secondary', id)}${action('edit-visit', 'Edit morning', 'text-link', id)}</div>${
       c
         ? `<div class="divider"></div>${
           action('cafe-history', 'All mornings at ' + h(c.name) + ' ' + icon('right', 14), 'text-link', c.id)
@@ -432,6 +492,53 @@ function openVisit(id) {
     state.mode === 'demo' ? 'Fictional demo morning' : 'A saved morning',
     { type: 'visit', id },
   );
+  loadVisitPicture(id);
+}
+function photoForm(id) {
+  if (!state.online) { notify('Connect to add a photo.'); return; }
+  const v = visit(id);
+  if (!v) return;
+  openSheet('Add a photo', `<form data-form="photo" data-id="${h(id)}">
+    <label>Choose a photo<input type="file" name="photo" accept="image/*" required></label>
+    <p class="photo-preparing" role="status"></p>
+    <img class="photo-preview" hidden alt="Photo you chose for this morning">
+    ${errorsHtml}<button type="submit" class="primary full" disabled>Save photo ${icon('right', 16)}</button>
+    </form>${action('visit', 'Back to morning', 'text-link', id)}`, placeName(v));
+}
+function turnPhoto(photoId) {
+  if (sheetDetail?.type !== 'visit') return;
+  selectedPhotoId = photoId;
+  openVisit(sheetDetail.id);
+  if (document.activeElement === panel.querySelector('#sheet-title')) {
+    panel.querySelector('.photo-turn:not(:disabled)')?.focus({ preventScroll: true });
+  }
+}
+async function previewChosenPhoto(input) {
+  const form = input.form, file = input.files[0], image = form.querySelector('.photo-preview');
+  const draft = { id: crypto.randomUUID(), blob: null };
+  photoDrafts.set(form, draft);
+  clearPanelPhoto();
+  image.hidden = true;
+  image.removeAttribute('src');
+  const submitButton = form.querySelector('[type="submit"]'), status = form.querySelector('[role="status"]');
+  submitButton.disabled = true;
+  form.querySelector('.form-error').textContent = '';
+  status.textContent = file ? 'Preparing photo…' : '';
+  if (!file) return;
+  const owner = oldUser;
+  try {
+    const blob = await preparePhoto(file);
+    if (photoDrafts.get(form) !== draft || !form.isConnected || !sheet.open || oldUser !== owner) return;
+    draft.blob = blob;
+    displayPhoto(image, blob);
+    status.textContent = '';
+    submitButton.disabled = false;
+  } catch (error) {
+    if (photoDrafts.get(form) === draft && form.isConnected) {
+      status.textContent = '';
+      form.querySelector('.form-error').textContent = error.message || 'Couldn’t open this photo.';
+    }
+  }
 }
 function visitForm(v, p) {
   const id = v?.id || '', linked = v?.planId || p?.id || '', day = v?.date || p?.date || todayNY();
@@ -667,6 +774,18 @@ const handlers = {
   },
   'settings': settings,
   'visit': openVisit,
+  'add-photo': photoForm,
+  'next-photo': turnPhoto,
+  'previous-photo': turnPhoto,
+  'retry-photo': loadVisitPicture,
+  'remove-photo': photoId => {
+    if (!state.online) { notify('Connect to remove a photo.'); return; }
+    const v = visit(sheetDetail?.id);
+    if (!v?.photos?.some(p => p.id === photoId && p.userId === state.user.id)) return;
+    openSheet('Remove this photo?', `<p>This removes the photo from this morning for both of you.</p>
+      <form data-form="remove-photo" data-id="${h(v.id)}" data-photo="${h(photoId)}">${submit('Remove photo')}</form>
+      ${action('visit', 'Keep photo', 'text-link', v.id)}`, placeName(v));
+  },
   'new-visit': () => visitForm(),
   'save-plan': (id) => visitForm(null, plan(id)),
   'edit-visit': (id) => visitForm(visit(id)),
@@ -766,6 +885,7 @@ document.addEventListener('click', async (e) => {
 });
 document.addEventListener('change', (e) => {
   const el = e.target;
+  if (el.name === 'photo' && el.form?.dataset.form === 'photo') previewChosenPhoto(el);
   if (el.id === 'filter-cafe' || el.id === 'filter-month') {
     if (el.id === 'filter-cafe') view.cafeId = el.value;
     else view.month = el.value;
@@ -789,6 +909,31 @@ document.addEventListener('change', (e) => {
 async function handleForm(form, values) {
   const id = form.dataset.id;
   switch (form.dataset.form) {
+    case 'photo': {
+      const draft = photoDrafts.get(form), owner = oldUser;
+      if (!draft?.blob) throw Error('Choose a photo first.');
+      form.elements.photo.disabled = true;
+      try {
+        await store.addPhoto(id, draft.blob, draft.id);
+      } finally {
+        form.elements.photo.disabled = false;
+      }
+      if (oldUser === owner && form.isConnected && sheet.open) {
+        selectedPhotoId = draft.id;
+        openVisit(id);
+        notify('Photo saved.');
+      }
+      break;
+    }
+    case 'remove-photo': {
+      const owner = oldUser;
+      await store.removePhoto(id, form.dataset.photo);
+      if (oldUser === owner && form.isConnected && sheet.open) {
+        openVisit(id);
+        notify('Photo removed.');
+      }
+      break;
+    }
     case 'cancel-plan':
       await store.cancelPlan({ id, date: values.date, cafeId: values.cafeId });
       selectMorning(values.date < todayNY() ? nextMorningNY() : values.date);

@@ -1,6 +1,6 @@
 // The Pages packager stamps the release and its public assets into this worker.
 const RELEASE = 'source';
-const SHELL_FILES = ['./index.html', './manifest.webmanifest', './app/ui.js', './app/styles.css', './app/store.js', './app/demo.js', './app/config.js', './app/register-sw.js', './assets/icon-192.png', './assets/icon-512.png', './assets/icon-180.png', './assets/icon.svg'];
+const SHELL_FILES = ['./index.html', './manifest.webmanifest', './app/ui.js', './app/styles.css', './app/store.js', './app/graphics.js', './app/photo.js', './app/photo-cache.js', './app/demo.js', './app/config.js', './app/register-sw.js', './assets/icon-192.png', './assets/icon-512.png', './assets/icon-180.png', './assets/icon.svg'];
 
 const base = self.registration.scope;
 const prefix = 'our-usual-shell:' + new URL(base).pathname + ':';
