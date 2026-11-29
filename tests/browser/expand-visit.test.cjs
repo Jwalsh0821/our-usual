@@ -46,6 +46,9 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }
     const toggle = sheet.locator('.visit-grip');
     const button = name => sheet.getByRole('button', { name, exact: true });
     await open.click();
+    await button('Expand morning').waitFor();
+    assert.equal(await toggle.innerText(), '');
+    assert.ok((await toggle.boundingBox()).height >= 44);
     const compact = await sheet.boundingBox();
     assert.ok(compact.height < viewport.height * 0.8);
     async function dragHandle(deltaY) {
@@ -53,7 +56,8 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }
       await swipe(page, box.x + box.width / 2, box.y + box.height / 2, deltaY);
     }
     async function full() {
-      await button('Compact view').waitFor();
+      await button('Collapse morning').waitFor();
+      assert.equal(await toggle.innerText(), '');
       assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
       const box = await sheet.boundingBox();
       assert.ok(Math.abs(box.height - viewport.height) <= 2);
@@ -61,14 +65,14 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }
     await dragHandle(-110);
     await full();
     await dragHandle(90);
-    await button('Full view').waitFor();
+    await button('Expand morning').waitFor();
     assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
     await toggle.focus();
     await page.keyboard.press('Enter');
     await full();
     assert.equal(await toggle.evaluate(el => el === document.activeElement), true);
     await page.keyboard.press('Space');
-    await button('Full view').waitFor();
+    await button('Expand morning').waitFor();
     await toggle.tap();
     await full();
 
@@ -104,7 +108,7 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }
     await button('Close').click();
     await sheet.waitFor({ state: 'hidden' });
     await open.click();
-    await button('Full view').waitFor();
+    await button('Expand morning').waitFor();
     await page.keyboard.press('Escape');
     await sheet.waitFor({ state: 'hidden' });
     await page.waitForFunction(() => document.activeElement?.matches('[data-action="visit"][data-id="sample"]'));

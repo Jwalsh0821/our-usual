@@ -381,7 +381,7 @@ function openSheet(title, body, kicker = '', detail = null) {
   const isVisit = detail?.type === 'visit';
   const close = `<button class="close-btn icon-button" data-action="close" aria-label="Close">${icon('close', 19)}</button>`;
   const toolbar = isVisit
-    ? `<div class="visit-toolbar"><button type="button" class="visit-grip" data-action="resize-visit">Full view</button>${close}</div>`
+    ? `<div class="visit-toolbar"><button type="button" class="visit-grip" data-action="resize-visit" aria-label="Expand morning" aria-expanded="false"></button>${close}</div>`
     : '<div class="sheet-handle"></div>';
   const markup = `${toolbar}<div class="sheet-head"><div>${
     kicker ? `<span class="eyebrow">${h(kicker)}</span>` : ''
@@ -504,7 +504,7 @@ function openVisit(id) {
         }`
         : ''
     }`,
-    state.mode === 'demo' ? 'Fictional demo morning' : 'A saved morning',
+    state.mode === 'demo' ? 'Fictional demo morning' : '',
     { type: 'visit', id },
   );
   loadVisitPicture(id);

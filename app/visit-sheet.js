@@ -10,7 +10,7 @@ export function installVisitSheetSizing(sheet) {
     const button = sheet.querySelector('.visit-grip');
     if (button) {
       button.setAttribute('aria-expanded', String(expanded));
-      button.textContent = expanded ? 'Compact view' : 'Full view';
+      button.setAttribute('aria-label', expanded ? 'Collapse morning' : 'Expand morning');
     }
   }
 
