@@ -36,7 +36,7 @@ const mapsLink = (c) =>
     } ${icon('link', 14)}</a>`
     : '';
 function noteBy(role) {
-  if (role === state.user?.role) return 'Your line';
+  if (role === state.user?.role) return 'Your note';
   const name = state.memberNames?.[role];
   return name ? 'From ' + name : 'From your partner';
 }
@@ -382,7 +382,7 @@ function openVisit(id) {
   openSheet(
     placeName(v),
     `<p class="info-line">${icon('calendar', 16)} ${fullDate(v.date)}</p>${notes}<div class="actions">${
-      action('note', v.notes[state.user.role] ? 'Edit your line' : 'Add a line', 'secondary', id)
+      action('note', v.notes[state.user.role] ? 'Edit your note' : 'Add a note', 'secondary', id)
     }${action('edit-visit', 'Edit morning', 'secondary', id)}</div>${
       c
         ? `<div class="divider"></div>${
@@ -412,7 +412,7 @@ function visitForm(v, p) {
       custom ? '' : 'hidden'
     }>Where did you end up?<input name="place" maxlength="200" ${custom ? 'required' : ''} value="${
       custom ? h(v?.place) : ''
-    }" placeholder="A walk around the Village"></label><label>Your line <small>Optional</small><textarea rows="2" name="note" maxlength="500" placeholder="One thing you remember…">${
+    }" placeholder="A walk around the Village"></label><label>Your note <small>Optional</small><textarea rows="2" name="note" maxlength="500" placeholder="One thing you remember…">${
       h(v?.notes[state.user.role])
     }</textarea></label><label class="check-row"><input type="checkbox" name="featured" ${
       v?.featured || (!v && !state.visits.length) ? 'checked' : ''
@@ -609,12 +609,12 @@ const handlers = {
   },
   'note': (id) =>
     openSheet(
-      'Your line',
+      'Your note',
       `<form data-form="note" data-id="${h(id)}"><label>${
         h(placeName(visit(id)))
       }<textarea name="note" rows="3" maxlength="500">${
         h(visit(id).notes[state.user.role])
-      }</textarea></label>${submit('Save your line')}</form>`,
+      }</textarea></label>${submit('Save note')}</form>`,
       'Our mornings',
     ),
   'role': async (id) => {
@@ -760,7 +760,7 @@ async function handleForm(form, values) {
     case 'note':
       await store.saveNote(id, values.note);
       openVisit(id);
-      notify('Your line is saved.');
+      notify('Note saved.');
       break;
     case 'date':
       selectMorning(values.date);
