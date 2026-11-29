@@ -1,0 +1,533 @@
+import { config } from './config.js';
+import { initialDemo } from './demo.js';
+
+const apiBase = config.supabaseUrl.replace(/\/$/, '');
+const configured = Boolean(apiBase && config.supabaseKey);
+const basePath = new URL('../', import.meta.url).pathname;
+const prefix = 'our-usual:' + basePath + ':' + apiBase + ':';
+const key = name => prefix + name;
+const roles = ['writer', 'runner'];
+const weekdayKeys = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+const dateFormatter = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit',
+});
+const empty = () => ({ cafes: [], plans: [], visits: [], memberNames: {} });
+const subscribers = new Set();
+const state = { mode: 'live', user: null, online: navigator.onLine, error: '', ...empty() };
+let syncVersion = 0;
+let pushEnabled = false;
+let initialized = false;
+let refreshesInFlight = 0;
+
+export function todayNY(at = new Date()) {
+  const parts = Object.fromEntries(dateFormatter.formatToParts(at).map(p => [p.type, p.value]));
+  return [parts.year, parts.month, parts.day].join('-');
+}
+
+function checkDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw Error('Choose a date.');
+  const date = new Date(value + 'T12:00:00Z');
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) throw Error('Choose a valid date.');
+  return value;
+}
+
+export function openingTime(cafe, day = todayNY()) {
+  if (!day || !cafe) return null;
+  const weekday = weekdayKeys[new Date(day + 'T12:00:00Z').getUTCDay()];
+  const time = cafe.hours?.[weekday];
+  if (!time) return null;
+  const [hh, mm] = time.split(':');
+  return (Number(hh) % 12 || 12) + ':' + mm + (Number(hh) >= 12 ? ' PM' : ' AM');
+}
+
+export function messagesUrl(text) {
+  const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  return 'sms:' + (ios ? '&' : '?') + 'body=' + encodeURIComponent(text);
+}
+
+export async function shareNudge(text) {
+  if (typeof navigator.share === 'function') {
+    try { await navigator.share({ text }); return 'shared'; }
+    catch (error) { if (error.name === 'AbortError') return 'cancelled'; }
+  }
+  location.href = messagesUrl(text);
+  return 'messages';
+}
+
+function read(name, storage = localStorage) {
+  try { return JSON.parse(storage.getItem(key(name))); } catch { return null; }
+}
+
+function write(name, value, storage = localStorage) {
+  storage.setItem(key(name), JSON.stringify(value));
+}
+
+function emit() { subscribers.forEach(fn => fn(state)); }
+function update(fields) {
+  if (Object.entries(fields).some(([field, value]) => JSON.stringify(state[field]) !== JSON.stringify(value))) {
+    Object.assign(state, fields);
+    emit();
+  }
+}
+
+function order(data) {
+  data.plans.sort((a, b) => a.date.localeCompare(b.date));
+  data.visits.sort((a, b) => b.date.localeCompare(a.date));
+  return data;
+}
+
+function demoData() { return read('demo') || initialDemo(); }
+function showDemo() {
+  const role = read('demoRole', sessionStorage) === 'runner' ? 'runner' : 'writer';
+  update({ mode: 'demo', user: { id: 'demo-' + role, role }, error: '', ...order(demoData()),
+    memberNames: { runner: 'Alex', writer: 'Sam' } });
+}
+function exclusive(name, fn) {
+  return navigator.locks ? navigator.locks.request(key(name), fn) : fn();
+}
+function requireConnection() {
+  if (!navigator.onLine) throw Error('Connect to the internet to make a change. Saved mornings are available to read.');
+}
+function requireMember() {
+  requireConnection();
+  if (!state.user) throw Error('Sign in to make a change.');
+}
+function writeDemo(fn) {
+  return exclusive('demo-write', () => {
+    const data = demoData();
+    const result = fn(data);
+    write('demo', data);
+    update({ ...order(data), error: '' });
+    return result;
+  });
+}
+
+class ApiError extends Error {
+  constructor(message, status) { super(message); this.status = status; }
+}
+async function request(path, { method = 'GET', body, token, headers = {} } = {}) {
+  if (!configured) throw Error('Private sign-in is available after the two accounts are configured.');
+  let response;
+  try {
+    response = await fetch(apiBase + path, {
+      method, cache: 'no-store', referrerPolicy: 'no-referrer',
+      headers: { apikey: config.supabaseKey, ...(token ? { Authorization: 'Bearer ' + token } : {}),
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch { throw new ApiError('Couldn’t reach the private app. Check your connection and try again.', 0); }
+  const raw = await response.text();
+  let data;
+  try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
+  if (!response.ok) throw new ApiError(data?.message || data?.msg || data?.error_description || data?.error || 'The request failed. Try again.', response.status);
+  return data;
+}
+
+function persistSession(auth) {
+  write('auth', { userId: auth.user.id, access: auth.access_token, refresh: auth.refresh_token,
+    expires: auth.expires_at || Math.floor(Date.now() / 1000) + auth.expires_in });
+}
+
+function clearPrivate() {
+  ++syncVersion;
+  pushEnabled = false;
+  for (const name of ['auth', 'private', 'pushOwner']) localStorage.removeItem(key(name));
+  if (state.mode === 'live') update({ user: null, ...empty(), error: '' });
+}
+
+async function session() {
+  const current = read('auth');
+  if (!current) throw new ApiError('Sign in to open your mornings.', 401);
+  if (current.expires > Date.now() / 1000 + 60) return current;
+  return exclusive('refresh-auth', async () => {
+    const old = read('auth');
+    if (!old || old.userId !== current.userId) throw new ApiError('Sign in to open your mornings.', 401);
+    if (old.expires > Date.now() / 1000 + 60) return old;
+    let next;
+    try {
+      next = await request('/auth/v1/token?grant_type=refresh_token', { method: 'POST', body: { refresh_token: old.refresh } });
+    } catch (error) {
+      if ([400, 401, 403].includes(error.status) && read('auth')?.refresh === old.refresh) clearPrivate();
+      throw error;
+    }
+    if (read('auth')?.refresh !== old.refresh) throw new ApiError('Your sign-in changed. Try again.', 401);
+    persistSession(next);
+    return read('auth');
+  });
+}
+
+// An action belongs to the person who tapped it. Another tab can change the
+// shared session before this tab receives the browser's storage event.
+async function memberSession(userId = state.user?.id) {
+  const auth = await session();
+  if (state.mode !== 'live' || state.user?.id !== userId || auth.userId !== userId ||
+      read('auth')?.userId !== userId) {
+    throw new ApiError('Your sign-in changed. Open this morning again.', 401);
+  }
+  return auth;
+}
+
+async function rows(table, fields, token, sort) {
+  const result = [];
+  const limit = 500;
+  while (true) {
+    const params = new URLSearchParams({ select: fields, order: sort, limit: String(limit), offset: String(result.length) });
+    const page = await request('/rest/v1/' + table + '?' + params, { token });
+    result.push(...page);
+    if (page.length < limit) return result;
+  }
+}
+
+async function refresh() {
+  if (state.mode !== 'live' || !read('auth') || !navigator.onLine) return;
+  const version = ++syncVersion;
+  const userId = read('auth').userId;
+  ++refreshesInFlight;
+  try {
+    const auth = await session();
+    const token = auth.access;
+    const current = () => version === syncVersion && state.mode === 'live' && read('auth')?.userId === userId;
+    if (!current()) return;
+    const members = await rows('approved_members', 'user_id,role,name', token, 'role.asc');
+    const me = members.find(m => m.user_id === userId);
+    if (!current()) return;
+    if (!me) throw new ApiError('This account hasn’t been invited to these mornings.', 403);
+    const [cafes, plans, visits, notes] = await Promise.all([
+      rows('cafes', 'id,name,maps_url,detail,hours,is_usual', token, 'name.asc,id.asc'),
+      rows('plans', 'id,day,cafe_id', token, 'day.asc'),
+      rows('visits', 'id,day,cafe_id,place,plan_id,featured', token, 'day.desc'),
+      rows('notes', 'visit_id,user_id,body', token, 'visit_id.asc,user_id.asc'),
+    ]);
+    if (!current()) return;
+    const notesByVisit = {};
+    const roleById = Object.fromEntries(members.map(m => [m.user_id, m.role]));
+    for (const note of notes) {
+      if (roleById[note.user_id]) (notesByVisit[note.visit_id] ||= {})[roleById[note.user_id]] = note.body;
+    }
+    const data = { user: { id: userId, role: me.role },
+      memberNames: Object.fromEntries(members.filter(m => m.name?.trim()).map(m => [m.role, m.name.trim()])),
+      cafes: cafes.map(c => ({ id: c.id, name: c.name, mapsUrl: c.maps_url, detail: c.detail, hours: c.hours, usual: c.is_usual })),
+      plans: plans.map(p => ({ id: p.id, date: p.day, cafeId: p.cafe_id })),
+      visits: visits.map(v => ({ id: v.id, date: v.day, cafeId: v.cafe_id, place: v.place, planId: v.plan_id, featured: v.featured, notes: notesByVisit[v.id] || {} })),
+    };
+    write('private', data);
+    update({ ...data, error: '' });
+  } catch (error) {
+    if (version !== syncVersion || state.mode !== 'live' || read('auth')?.userId !== userId) return;
+    if (error.status === 401 || error.status === 403) clearPrivate();
+    update({ error: error.message });
+    throw error;
+  } finally {
+    --refreshesInFlight;
+  }
+}
+
+function backgroundRefresh() {
+  // A foreground sign-in or save is already waiting for its own fresh data.
+  if (!refreshesInFlight) refresh().catch(() => {});
+}
+function showLive() {
+  const auth = read('auth');
+  const cached = read('private');
+  const allowed = auth && cached?.user?.id === auth.userId;
+  update({ mode: 'live', user: null, ...empty(), ...(allowed ? cached : {}), error: '' });
+}
+function liveMode() {
+  write('mode', 'live', sessionStorage);
+  ++syncVersion;
+  showLive();
+}
+
+async function init() {
+  if (initialized) return;
+  initialized = true;
+  const preferred = read('mode', sessionStorage);
+  if (new URL(location.href).searchParams.has('demo') || (!configured && preferred !== 'live')) showDemo();
+  else showLive();
+  window.addEventListener('storage', event => {
+    if (state.mode === 'demo' && event.key === key('demo')) showDemo();
+    if (state.mode === 'live' && (!event.key || event.key === key('auth'))) {
+      if (!read('auth')) { ++syncVersion; pushEnabled = false; showLive(); }
+      else if (!state.user || state.user.id !== read('auth').userId) { showLive(); backgroundRefresh(); }
+    }
+    if (state.mode === 'live' && event.key === key('private')) showLive();
+  });
+  for (const event of ['online', 'offline']) window.addEventListener(event, () => {
+    update({ online: navigator.onLine });
+    if (navigator.onLine) backgroundRefresh();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) { backgroundRefresh(); checkPush(); }
+  });
+  window.addEventListener('pageshow', () => {
+    if (state.mode === 'live') { showLive(); backgroundRefresh(); }
+  });
+  window.setInterval(() => { if (!document.hidden) backgroundRefresh(); }, 12000);
+  if (state.mode === 'live' && read('auth')) {
+    if (state.user) backgroundRefresh(); else await refresh().catch(() => {});
+    checkPush();
+  }
+}
+
+async function afterWrite(fn) {
+  const auth = await memberSession();
+  const record = await fn(auth.access);
+  if (read('auth')?.userId === auth.userId && state.mode === 'live') await refresh().catch(() => {});
+  return (Array.isArray(record) ? record[0] : record)?.id;
+}
+function rpc(method, body, token) {
+  return request('/rest/v1/rpc/' + method, { method: 'POST', body, token });
+}
+
+function validateCafe(value) {
+  let url;
+  try { url = new URL(value.mapsUrl); } catch {}
+  const applePlace = url?.hostname === 'maps.apple.com' ||
+    (url?.hostname === 'maps.apple' && url.pathname.startsWith('/p/') && url.pathname.length > 3);
+  if (!applePlace || url.protocol !== 'https:' || url.username || url.password || url.port) {
+    throw Error('Paste an Apple Maps link for this café.');
+  }
+  const name = value.name?.trim();
+  if (!name) throw Error('Give this café a name.');
+  const hours = {};
+  for (const [day, time] of Object.entries(value.hours || {})) {
+    if (!time) continue;
+    if (!weekdayKeys.includes(day) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw Error('Enter a valid opening time.');
+    hours[day] = time;
+  }
+  return { name, mapsUrl: url.href, detail: (value.detail || '').trim(), hours, usual: Boolean(value.usual) };
+}
+async function saveCafe(input) {
+  requireMember();
+  const value = validateCafe(input);
+  if (state.mode === 'demo') return writeDemo(data => {
+    let cafe = input.id && data.cafes.find(c => c.id === input.id);
+    if (input.id && !cafe) throw Error('This café could not be found.');
+    if (!cafe) { cafe = { id: crypto.randomUUID() }; data.cafes.push(cafe); }
+    Object.assign(cafe, value);
+    return cafe.id;
+  });
+  return afterWrite(async token => {
+    const result = await request('/rest/v1/cafes' + (input.id ? '?id=eq.' + encodeURIComponent(input.id) : ''), {
+      token, method: input.id ? 'PATCH' : 'POST', headers: { Prefer: 'return=representation' },
+      body: { name: value.name, maps_url: value.mapsUrl, detail: value.detail, hours: value.hours, is_usual: value.usual },
+    });
+    if (!result?.length) throw Error('This café could not be saved.');
+    return result;
+  });
+}
+
+async function setPlan({ date, cafeId, id }) {
+  requireMember();
+  if (checkDate(date) < todayNY()) throw Error('Pick today or a future morning.');
+  if (!state.cafes.some(c => c.id === cafeId)) throw Error('Choose a café.');
+  if (state.mode === 'demo') return writeDemo(data => {
+    const sameDay = data.plans.find(p => p.date === date);
+    let plan = id ? data.plans.find(p => p.id === id) : sameDay;
+    if (id && !plan) throw Error('This plan could not be found.');
+    if (sameDay && sameDay !== plan) throw Error('There is already a plan for this date.');
+    if (data.visits.some(v => v.date === date || (plan && v.planId === plan.id))) throw Error('This morning is saved. Edit it in Our mornings.');
+    if (!plan) { plan = { id: crypto.randomUUID() }; data.plans.push(plan); }
+    Object.assign(plan, { date, cafeId });
+    return plan.id;
+  });
+  return afterWrite(token => rpc('set_plan', { p_day: date, p_cafe_id: cafeId, p_id: id || null }, token));
+}
+
+function applyNote(visit, role, text) {
+  if (text == null) return;
+  if (text.trim()) visit.notes[role] = text.trim(); else delete visit.notes[role];
+}
+async function saveVisit({ id, planId, date, cafeId, place, note, featured }) {
+  requireMember();
+  if (checkDate(date) > todayNY()) throw Error('Save the morning after it happens.');
+  const cafe = cafeId && state.cafes.find(c => c.id === cafeId);
+  if (cafeId && !cafe) throw Error('Choose a café from the collection.');
+  const title = (place || cafe?.name || '').trim();
+  if (!title) throw Error('Choose a café or write where you went.');
+  const role = state.user.role;
+  if (state.mode === 'demo') return writeDemo(data => {
+    const byPlan = planId && data.visits.find(v => v.planId === planId);
+    const byDay = data.visits.find(v => v.date === date);
+    let visit = id ? data.visits.find(v => v.id === id) : byPlan || byDay;
+    if (id && !visit) throw Error('This morning could not be found.');
+    if (byDay && byDay !== visit) throw Error('A morning is already saved on this date.');
+    if (planId && !data.plans.some(p => p.id === planId)) throw Error('This plan could not be found.');
+    if (byPlan && byPlan !== visit) throw Error('This plan already has a saved morning.');
+    if (!id && visit && (visit.place !== title || visit.cafeId !== (cafeId || null) || visit.planId !== (planId || null) || visit.date !== date)) throw Error('There’s already a morning here. Open it to make changes.');
+    if (!visit) { visit = { id: crypto.randomUUID(), notes: {}, featured: false }; data.visits.push(visit); }
+    Object.assign(visit, { date, cafeId: cafeId || null, place: title, planId: planId || visit.planId || null });
+    if (featured === true) data.visits.forEach(v => { v.featured = v === visit; });
+    if (featured === false) visit.featured = false;
+    applyNote(visit, role, note);
+    return visit.id;
+  });
+  return afterWrite(token => rpc('save_visit', { p_day: date, p_cafe_id: cafeId || null, p_place: title,
+    p_plan_id: planId || null, p_id: id || null, p_featured: featured ?? null, p_note: note ?? null }, token));
+}
+async function saveNote(visitId, body) {
+  requireMember();
+  const role = state.user.role;
+  if (state.mode === 'demo') return writeDemo(data => {
+    const visit = data.visits.find(v => v.id === visitId);
+    if (!visit) throw Error('This morning could not be found.');
+    applyNote(visit, role, body);
+    return visit.id;
+  });
+  await afterWrite(token => rpc('save_note', { p_visit_id: visitId, p_body: body }, token));
+  return visitId;
+}
+
+async function requestCode(email) {
+  requireConnection();
+  await request('/auth/v1/otp', { method: 'POST', body: { email: email.trim(), create_user: false } });
+}
+async function signIn(email, code) {
+  requireConnection();
+  const auth = await request('/auth/v1/verify', {
+    method: 'POST', body: { email: email.trim(), token: code.trim(), type: 'email' },
+  });
+  clearPrivate();
+  persistSession(auth);
+  liveMode();
+  await refresh();
+  if (!state.user) throw Error(state.error || 'Sign in again to open your mornings.');
+  await checkPush();
+}
+function pushStatus() {
+  if (state.mode === 'demo') return 'demo';
+  const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const installed = navigator.standalone || window.matchMedia('(display-mode: standalone)').matches;
+  if (!config.vapidPublicKey || !('PushManager' in window) || !('Notification' in window) || !navigator.serviceWorker || (ios && !installed)) return 'unsupported';
+  if (Notification.permission === 'denied') return 'blocked';
+  return pushEnabled ? 'enabled' : 'available';
+}
+async function checkPush() {
+  if (!state.user || state.mode !== 'live' || ['unsupported', 'blocked'].includes(pushStatus())) return;
+  const userId = state.user.id;
+  try {
+    const registration = await navigator.serviceWorker.getRegistration(new URL('../', import.meta.url));
+    const sub = await registration?.pushManager.getSubscription();
+    if (state.user?.id !== userId) return;
+    const enabled = Boolean(sub && read('pushOwner') === userId);
+    if (pushEnabled !== enabled) { pushEnabled = enabled; emit(); }
+  } catch { /* The browser may disable push in private browsing. */ }
+}
+async function enablePush() {
+  requireMember();
+  if (state.mode === 'demo') throw Error('Notifications are available in the private app. You can try sharing a message here.');
+  if (pushStatus() === 'unsupported') throw Error('On iPhone, open this app from your Home Screen to allow nudges. You can also use Messages.');
+  if (pushStatus() === 'blocked') throw Error('Notifications are turned off in your device settings. You can use Messages.');
+  const userId = state.user.id;
+  // Keep the permission request directly within the opt-in button’s activation.
+  if (await Notification.requestPermission() !== 'granted') throw Error('Notifications are off. You can still use Messages.');
+  const registration = await navigator.serviceWorker.getRegistration(new URL('../', import.meta.url));
+  if (!registration?.active) throw Error('The app is still getting ready. Try enabling nudges again in a moment.');
+  const encodedKey = config.vapidPublicKey.replace(/-/g, '+').replace(/_/g, '/');
+  const serverKey = Uint8Array.from(atob(encodedKey), ch => ch.charCodeAt(0));
+  const sub = await registration.pushManager.getSubscription() ||
+    await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: serverKey });
+  const auth = await memberSession(userId);
+  await rpc('register_push', { p_subscription: sub.toJSON() }, auth.access);
+  if (state.user?.id === userId && state.mode === 'live') {
+    write('pushOwner', userId);
+    pushEnabled = true;
+    emit();
+  }
+}
+
+async function signOut() {
+  const auth = read('auth');
+  clearPrivate();
+  localStorage.removeItem(key('demo'));
+  sessionStorage.removeItem(key('demoRole'));
+  liveMode();
+  // Detach the browser endpoint even when remote sign-out is unreachable.
+  let registration, sub;
+  try {
+    registration = await navigator.serviceWorker?.getRegistration(new URL('../', import.meta.url));
+    sub = await registration?.pushManager?.getSubscription();
+    if (sub) await sub.unsubscribe();
+  } catch { /* A device can go offline before its push subscription detaches. */ }
+  try {
+    const notifications = await registration?.getNotifications?.();
+    notifications?.forEach(n => n.close());
+  } catch { /* Local account data has already been cleared. */ }
+  if (auth && navigator.onLine) {
+    try {
+      if (sub) await rpc('unregister_push', { p_endpoint: sub.endpoint }, auth.access);
+    } catch { /* Expired endpoints are pruned by the sender. */ }
+    try { await request('/auth/v1/logout?scope=local', { method: 'POST', token: auth.access }); }
+    catch { update({ error: 'Signed out on this device. Server sign-out could not be confirmed.' }); }
+  }
+}
+
+const nudgeResults = {
+  accepted: ['sent', 'The push service accepted your nudge.'],
+  already_sent: ['already_sent', 'This nudge was already sent to the push service.'],
+  pending: ['uncertain', 'Your nudge is still being processed.'],
+  unavailable: ['unavailable', 'No device is ready for nudges. You can use Messages.'],
+  failed: ['failed', 'The push service could not send your nudge. You can use Messages.'],
+  uncertain: ['uncertain', 'The push service could not confirm your nudge. You can use Messages.'],
+};
+const nudgesInFlight = new Map();
+async function nudge(planId, kind) {
+  if (!state.user) throw Error('Sign in to send a nudge.');
+  const plan = state.plans.find(p => p.id === planId);
+  if (!plan || plan.date !== todayNY() || state.visits.some(v => v.planId === planId || v.date === plan.date)) throw Error('Nudges are for an active morning today.');
+  // Old installed shells supplied only a plan ID. Their button already has a fixed label.
+  if (kind === undefined) kind = state.user.role === 'writer' ? 'meet' : 'heading';
+  if (kind !== 'meet' && kind !== 'heading') throw Error('Choose a morning nudge.');
+  const cafe = state.cafes.find(c => c.id === plan.cafeId);
+  const text = kind === 'meet' ? 'Meet me back at ' + (cafe?.name || 'the café') + ' ☕' : 'Heading back to ' + (cafe?.name || 'the café') + ' ☕';
+  if (!navigator.onLine) return { status: 'unavailable', message: 'You’re offline. You can still open a draft in Messages.', text };
+  if (state.mode === 'demo') return { status: 'unavailable', message: 'Demo nudges stay here. Try sharing a message instead.', text };
+  if (!config.vapidPublicKey) return { status: 'unavailable', message: 'Push is off. You can use Messages.', text };
+  const id = state.user.id + ':' + planId + ':' + kind;
+  if (nudgesInFlight.has(id)) return nudgesInFlight.get(id);
+  const send = (async () => {
+    let auth;
+    try { auth = await memberSession(); }
+    catch (error) {
+      if (error.status !== 0) throw error;
+      return { status: 'unavailable', message: 'Couldn’t connect to send a nudge. You can use Messages.', text };
+    }
+    try {
+      const response = await request('/functions/v1/nudge', {
+        method: 'POST', token: auth.access, body: { plan_id: planId, kind },
+      });
+      const [status, message] = nudgeResults[response?.status] || nudgeResults.uncertain;
+      if (status === 'sent' && response.totalDevices > response.acceptedDevices) {
+        return { status, text, message: `The push service accepted your nudge for ${response.acceptedDevices} of ${response.totalDevices} devices.` };
+      }
+      return { status, message, text };
+    } catch (error) {
+      if (error.status === 404) return { status: 'unavailable', message: 'Push is unavailable. You can use Messages.', text };
+      if ([401, 403, 400, 409].includes(error.status)) throw error;
+      const [status, message] = nudgeResults.uncertain;
+      return { status, message, text };
+    }
+  })();
+  nudgesInFlight.set(id, send);
+  try { return await send; } finally { nudgesInFlight.delete(id); }
+}
+
+export const store = {
+  state, configured, init, refresh, setPlan, saveVisit, saveNote, saveCafe, requestCode, signIn, signOut, enablePush, pushStatus, nudge,
+  subscribe(fn) { subscribers.add(fn); return () => subscribers.delete(fn); },
+  enterDemo() {
+    ++syncVersion;
+    write('mode', 'demo', sessionStorage);
+    showDemo();
+  },
+  async leaveDemo() {
+    liveMode();
+    await refresh().catch(() => {});
+  },
+  switchRole(role) {
+    if (state.mode !== 'demo' || !roles.includes(role)) throw Error('This switch is for demo accounts.');
+    write('demoRole', role, sessionStorage);
+    showDemo();
+  },
+};

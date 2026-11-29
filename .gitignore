@@ -1,0 +1,12 @@
+.DS_Store
+/dist/
+/output/
+/private/
+.env
+.env.*
+*.pem
+*.key
+supabase/.temp/
+supabase/.branches/
+node_modules/
+__pycache__/

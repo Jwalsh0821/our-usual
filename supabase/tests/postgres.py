@@ -1,0 +1,131 @@
+"""Run policy and concurrency checks in a disposable, network-isolated PostgreSQL 16."""
+import concurrent.futures
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+from uuid import uuid4
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNNER = "00000000-0000-4000-8000-000000000001"
+WRITER = "00000000-0000-4000-8000-000000000002"
+THIRD = "00000000-0000-4000-8000-000000000003"
+TODAY = "(now() at time zone 'America/New_York')::date"
+CONTAINER = "our-usual-test-" + uuid4().hex[:10]
+
+
+def docker(*args, **kwargs):
+    return subprocess.run(["docker", *args], text=True, capture_output=True, **kwargs)
+
+
+def sql(query, user=None, role=None, denied=False, expected_error=None):
+    role = role or ("authenticated" if user else "postgres")
+    prefix = f"set role {role};\n"
+    if user:
+        prefix += f"set request.jwt.claim.sub = '{user}';\n"
+    result = docker("exec", "-i", CONTAINER, "psql", "-XqAt", "-U", "postgres",
+                    "-v", "ON_ERROR_STOP=1", input=prefix + query)
+    if denied:
+        assert result.returncode and any(s in result.stderr for s in
+               ("permission denied", "row-level security", "no access", "cannot send")), result.stderr
+    elif expected_error:
+        assert result.returncode and expected_error in result.stderr, result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+def run():
+    # Stock Postgres supplies the real RLS and transaction engine. Only Auth's
+    # user IDs and request claims are simulated; the deployed migration is exact.
+    sql("""create schema auth;
+        create role anon; create role authenticated; create role service_role bypassrls;
+        create table auth.users(id uuid primary key);
+        create function auth.uid() returns uuid language sql stable as
+          $$select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid$$;
+        grant usage on schema auth to authenticated;
+    """)
+    for migration in sorted((ROOT / "migrations").glob("*.sql")):
+        sql(migration.read_text())
+    sql(f"""insert into auth.users values ('{RUNNER}'),('{WRITER}'),('{THIRD}');
+      insert into public.approved_members values
+        ('{RUNNER}','runner','Demo runner'),('{WRITER}','writer','Demo writer');""")
+    cafe = sql("""insert into cafes(name,maps_url,hours) values
+      ('Example A','https://maps.apple.com/?q=Example','{"mon":"07:00"}') returning id""", RUNNER)
+    other = sql("insert into cafes(name,maps_url) values ('Example B','https://maps.apple/p/fictional-place') returning id", WRITER)
+    assert sql("select count(*) from approved_members", WRITER) == "2"
+    assert sql("select count(*) from cafes", THIRD) == "0"
+    sql("select count(*) from visits", role="anon", denied=True)
+    sql("insert into cafes(name,maps_url) values ('Private','https://maps.apple.com/')", THIRD, denied=True)
+    sql(f"insert into approved_members values ('{THIRD}','writer','Example')", THIRD, denied=True)
+    sql(f"select set_plan({TODAY},'{cafe}')", THIRD, denied=True)
+    assert sql("select hours->>'mon' from cafes where name='Example A'", WRITER) == "07:00"
+    assert sql("select (hours->>'tue') is null from cafes where name='Example A'", WRITER) == "t"
+    plan = sql(f"select (set_plan({TODAY}+1, '{cafe}')).id", RUNNER)
+    assert sql(f"select (set_plan({TODAY}, '{other}', '{plan}')).id", WRITER) == plan
+    assert sql(f"select cafe_id from plans where day={TODAY}", RUNNER) == other
+    assert sql("select count(*) from visits", WRITER) == "0"
+    print("PASS two approved users share plan changes; plans do not create visits; unknown hours stay unknown")
+    # Exercise the sender's database boundary with the Auth-verified actor ID.
+    def claim(actor, kind="meet"):
+        return f"select claim_nudge('{actor}', '{plan}', '{kind}')"
+    for kind in ["meet", "heading"]:
+        sql(claim(THIRD, kind), role="service_role", denied=True)
+    sql(claim(WRITER), THIRD, denied=True)
+    sql(claim(WRITER), WRITER, denied=True)
+    sql(claim(RUNNER, "other"), role="service_role", denied=True)
+    assert json.loads(sql(claim(WRITER), role="service_role"))["status"] == "unavailable"
+    endpoint = "https://web.push.apple.com/test/"
+    for user in [WRITER, RUNNER]:
+        sub = {"endpoint": endpoint + user, "keys": {"p256dh": "A"*87, "auth": "B"*22}}
+        sql("select register_push('" + json.dumps(sub) + "')", user)
+    sql("select * from usual_private.subscriptions", WRITER, denied=True)
+    for sender, recipient in [(WRITER, RUNNER), (RUNNER, WRITER)]:
+        for kind in ["meet", "heading"]:
+            query = claim(sender, kind)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                receipts = list(pool.map(lambda _: json.loads(sql(query, role="service_role")), range(2)))
+            assert sorted(r["status"] for r in receipts) == ["claimed", "pending"]
+            receipt = next(r for r in receipts if r["status"] == "claimed")
+            assert [d["endpoint"] for d in receipt["devices"]] == [endpoint + recipient]
+            sql(f"select finish_nudge('{receipt['ticket']}','accepted','{{}}')", role="service_role")
+            assert json.loads(sql(query, role="service_role"))["status"] == "already_sent"
+    print("PASS both approved accounts can send both kinds to the other person with independent deduplication")
+    print("PASS third account denied both kinds; direct client claims denied; unknown kinds rejected")
+    def save(user):
+        line = "Window seat" if user == WRITER else "Back with coffee"
+        return sql(f"select (save_visit({TODAY},'{other}',p_plan_id=>'{plan}',p_note=>'{line}')).id",user)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        ids = list(pool.map(save,[WRITER,RUNNER]))
+    assert len(set(ids)) == 1 and sql("select count(*) from visits", RUNNER) == "1"
+    assert sql("select count(*) from notes", RUNNER) == "2"
+    assert sql("select count(*) from visits", THIRD) == "0"
+    assert sql("select count(*) from notes", THIRD) == "0"
+    sql(f"select save_note('{ids[0]}','My corrected line')", WRITER)
+    assert sql(f"select body from notes where user_id='{RUNNER}'", WRITER) == "Back with coffee"
+    sql("update notes set body='Other line'", WRITER, denied=True)
+    sql(f"select save_visit({TODAY}-1,p_place=>'Walk in the Village',p_id=>'{ids[0]}',p_featured=>true)", RUNNER)
+    assert sql(f"select place from visits where day={TODAY}-1 and featured", WRITER) == "Walk in the Village"
+    sql(f"select set_plan({TODAY},'{cafe}')", RUNNER, expected_error="already in the book")
+    sql(claim(WRITER), role="service_role", expected_error="active morning")
+    print("PASS simultaneous visit saves create one entry and preserve both notes; date/place correction works")
+
+
+if __name__ == "__main__":
+    image = os.environ.get("POSTGRES_IMAGE", "postgres:16.14-alpine")
+    start = docker("run","--rm","-d","--name",CONTAINER,"--network","none",
+                   "--tmpfs","/var/lib/postgresql/data","-e","POSTGRES_HOST_AUTH_METHOD=trust",image)
+    if start.returncode:
+        raise SystemExit(start.stderr)
+    try:
+        for _ in range(100):
+            # The image's temporary initialization server accepts only socket connections.
+            if docker("exec", CONTAINER, "pg_isready", "-h", "127.0.0.1", "-U", "postgres").returncode == 0:
+                break
+            time.sleep(.25)
+        else:
+            raise RuntimeError("PostgreSQL did not become ready.")
+        run()
+    finally:
+        docker("stop", "-t", "0", CONTAINER)

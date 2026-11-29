@@ -1,0 +1,796 @@
+import { openingTime, shareNudge, store, todayNY } from './store.js';
+import { icon, postmark, stamp, sunburst } from './graphics.js';
+
+const dateFormat = (day, opts) =>
+  new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', ...opts }).format(new Date(day + 'T12:00:00Z'));
+const h = (value) =>
+  String(value ?? '').replace(
+    /[&<>"']/g,
+    (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]),
+  );
+const fullDate = (day) =>
+  dateFormat(day, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+const shortDate = (day) => dateFormat(day, { month: 'short', day: 'numeric' });
+const state = store.state;
+const cafe = (id) => state.cafes.find((c) => c.id === id);
+const visit = (id) => state.visits.find((v) => v.id === id);
+const plan = (id) => state.plans.find((p) => p.id === id);
+const selectedPlan = (day) => state.plans.find((p) => p.date === day);
+const placeName = (v) => v?.place || cafe(v?.cafeId)?.name || 'A morning together';
+const hours = (c, day) => openingTime(c, day) ? 'Opens ' + openingTime(c, day) : 'Opening time unknown';
+const action = (name, label, style = 'secondary', id = '') =>
+  `<button type="button" class="${style}" data-action="${name}" data-id="${h(id)}">${label}</button>`;
+const mapsLink = (c) =>
+  c
+    ? `<a class="text-link" href="${h(c.mapsUrl)}" target="_blank" rel="noopener noreferrer">${
+      icon('pin', 16)
+    } ${
+      state.mode === 'demo' && c.mapsUrl === 'https://maps.apple.com/?q=West%20Village%2C%20New%20York'
+        ? 'Neighborhood map'
+        : 'Apple Maps'
+    } ${icon('link', 14)}</a>`
+    : '';
+function noteBy(role) {
+  if (role === state.user?.role) return 'Your line';
+  const name = state.memberNames?.[role];
+  return name ? 'From ' + name : 'From your partner';
+}
+function cardNote(v) {
+  const own = state.user.role;
+  const author = Object.keys(v.notes).find((role) => role !== own && v.notes[role]) || own;
+  return { text: v.notes[author], signature: state.memberNames?.[author] };
+}
+const brand = `<span class="brand">${icon('cup', 31)}<span>Our Usual</span></span>`;
+const view = { page: 'today', date: todayNY(), cafeId: null, month: '' };
+let oldUser = '', pendingEmail = '', shareText = '', pickerContext = null, lastFocus = null, lastMarkup = '';
+const main = document.querySelector('#main'),
+  sheet = document.querySelector('#sheet'),
+  panel = document.querySelector('#sheet-content');
+function navs() {
+  return [['today', 'sun', 'Today'], ['mornings', 'book', 'Our mornings'], ['places', 'pin', 'Places']].map((
+    [key, mark, name],
+  ) =>
+    `<button class="nav-item ${view.page === key ? 'active' : ''}" data-action="nav" data-id="${key}" ${
+      view.page === key ? 'aria-current="page"' : ''
+    }>${icon(mark, 18)}<span>${name}</span></button>`
+  ).join('');
+}
+function shell() {
+  const logged = Boolean(state.user), nav = logged ? navs() : '';
+  const demo = state.mode === 'demo' ? action('settings', '<i></i> Fictional demo', 'demo-indicator') : '';
+  document.querySelector('#header').innerHTML =
+    `<div class="header-inner"><button class="brand-button" data-action="nav" data-id="today" aria-label="Our Usual home">${brand}</button>${
+      logged ? `<nav class="desktop-nav" aria-label="Main navigation">${nav}</nav>` : ''
+    }<div class="header-end">${demo}${
+      logged
+        ? '<button class="gear icon-button" data-action="settings" aria-label="Settings">' +
+          icon('settings', 21) + '</button>'
+        : ''
+    }</div></div>`;
+  document.querySelector('#phone-nav').innerHTML = nav;
+  document.body.classList.toggle('signed-in', logged);
+}
+function featuredCard(v) {
+  const name = placeName(v), note = cardNote(v);
+  const heading = h(name).replace(/ · (.+)$/, ' <span class="place-subtitle">$1</span>');
+  const names = ['writer', 'runner'].map((role) => state.memberNames?.[role]);
+  const caption = names.every(Boolean)
+    ? names.map(h).join(' <b aria-hidden="true">✦</b> ')
+    : 'WEST VILLAGE <b aria-hidden="true">✦</b> NEW YORK';
+  const number = state.visits.length - state.visits.indexOf(v);
+  const first = v.featured && number === 1;
+  const serial = String(number).padStart(3, '0');
+  return `<article class="ticket-wrap">
+    <div class="ticket">
+      <div class="picture"><img src="./assets/village-cafe.webp" alt="An illustration of an imagined West Village café"><span class="print-caption">${caption}</span></div>
+      <div class="memory-copy">
+        <div class="card-meta"><span class="eyebrow">${
+    icon('bookmark', 13)
+  } ${first ? 'Our first morning' : 'A saved morning'}</span><span class="serial">Nº ${serial}</span></div>
+        <h2 aria-label="${h(name)}">${heading}</h2><div class="memory-date">${icon('calendar', 15)} ${h(fullDate(v.date))}</div>
+        ${note.text ? `<blockquote>“${h(note.text)}”${note.signature ? ` <span class="note-signature">— ${h(note.signature)}</span>` : ''}</blockquote>` : ''}
+        <div class="memory-footer">${
+    action('visit', `Open morning ${icon('right', 16)}`, 'text-link', v.id)
+  }${postmark()}</div>
+      </div>
+    </div></article>`;
+}
+function choice(type, c) {
+  const usual = type === 'usual';
+  return `<button class="choice ${usual ? 'rose' : 'sage'}" data-action="pick" data-id="${type}">${
+    stamp(usual ? 'coffee' : 'map')
+  }<span class="choice-copy"><strong>${usual ? 'Our usual' : 'Somewhere new'}</strong><span>${
+    usual ? (c ? 'Back to ' + h(c.name) : 'Find a familiar spot') : 'Explore our café collection'
+  }</span></span><span class="circle-arrow">${icon('right', 19)}</span></button>`;
+}
+function dateChoice() {
+  return action(
+    'date',
+    `${icon('calendar', 15)} ${view.date === todayNY() ? 'Today, ' : ''}${shortDate(view.date)} ${
+      icon('down', 13)
+    }`,
+    'date-choice',
+  );
+}
+function visitCard(v, i = 0) {
+  const text = cardNote(v).text || 'Saved morning';
+  return `<button class="archive-row tone-${i % 3}" data-action="visit" data-id="${
+    h(v.id)
+  }"><span class="date-stamp"><small>${dateFormat(v.date, { month: 'short' })}</small><strong>${
+    v.date.slice(8).replace(/^0/, '')
+  }</strong></span><span class="row-copy"><strong>${h(placeName(v))}</strong><span>${h(text)}</span></span>${
+    icon('chevron', 15)
+  }</button>`;
+}
+function savedPlanVisit(p) {
+  return state.visits.find((v) => v.planId === p.id) || state.visits.find((v) => v.date === p.date);
+}
+function completedCard(v) {
+  return `<div class="plan-card" id="shared-plan"><span class="eyebrow">${
+    icon('check', 14)
+  } Morning saved</span><div class="plan-name"><h3>${h(placeName(v))}</h3></div><p>${
+    fullDate(v.date)
+  }</p><div class="actions">${action('visit', 'Open saved morning', 'primary', v.id)}</div></div>`;
+}
+function planCard(p) {
+  const v = savedPlanVisit(p);
+  if (v) return completedCard(v);
+  const c = cafe(p.cafeId), active = p.date === todayNY();
+  return `<div class="plan-card" id="shared-plan"><div class="plan-top"><span class="eyebrow">${
+    icon('calendar', 14)
+  } Our plan</span><span>${h(shortDate(p.date))}</span></div><div class="plan-name"><h3>${
+    h(c?.name || 'Our café')
+  }</h3>${mapsLink(c)}</div><p>${h(hours(c, p.date))}${c?.detail ? ' · ' + h(c.detail) : ''}</p>${
+    active
+      ? `<div class="actions nudge-actions" role="group" aria-label="Morning nudges">
+    ${action('meet', 'Meet me back here ☕', 'secondary', p.id)}
+    ${action('heading', 'Heading back', 'secondary', p.id)}
+  </div>`
+      : ''
+  }<div class="actions">${
+    p.date <= todayNY() ? action('save-plan', 'Save this morning', 'primary', p.id) : ''
+  }${
+    p.date >= todayNY() ? action('change-plan', 'Change plan', active ? 'text-link' : 'secondary', p.id) : ''
+  }</div></div>`;
+}
+function today() {
+  const now = todayNY();
+  const member = state.memberNames?.[state.user.role];
+  const christmas = now.endsWith('-12-25');
+  const salutation = christmas ? 'Merry Christmas,' : 'Morning,';
+  const lead = member ? salutation : (christmas ? 'Merry' : 'Good');
+  const ending = member || (christmas ? 'Christmas' : 'morning');
+  const featured = state.visits.find((v) => v.featured) || state.visits[0],
+    usual = state.cafes.find((c) => c.usual),
+    p = selectedPlan(view.date);
+  const completed = state.visits.find((v) => v.date === view.date);
+  const others = state.plans.filter((p) => p.date !== view.date && !savedPlanVisit(p)).sort((a, b) =>
+    a.date.localeCompare(b.date)
+  );
+  return `<div class="greeting"><div><div class="eyebrow date-line"><span></span>${
+    h(dateFormat(now, { weekday: 'long', month: 'long', day: 'numeric' }))
+  }</div><h1${christmas ? ' class="christmas-greeting"' : ''}>${lead} <span><em>${h(ending)}.</em> ${sunburst()}</span></h1></div><span class="locale">${
+    icon('pin', 14)
+  } West Village, NY</span></div>
+  ${
+    featured
+      ? featuredCard(featured)
+      : `<div class="blank-card">${
+        stamp('coffee')
+      }<div><h2>Your first morning</h2><p>A place and a date are all it takes.</p>${
+        action('new-visit', 'Save a morning ' + icon('right', 16), 'text-link')
+      }</div></div>`
+  }
+  <section class="pick-section"><div class="section-head"><h2>Where to this morning?</h2>${dateChoice()}</div>
+    ${
+    p
+      ? planCard(p)
+      : completed
+      ? completedCard(completed)
+      : `<div class="choices">${choice('usual', usual)}${choice('new')}</div>`
+  }
+    ${
+    others.length
+      ? `<div class="other-plans"><span>More plans</span>${
+        others.map((p) =>
+          action(
+            'view-plan',
+            `${h(shortDate(p.date))} · ${h(cafe(p.cafeId)?.name)} ${icon('chevron', 12)}`,
+            'mini-plan',
+            p.id,
+          )
+        ).join('')
+      }</div>`
+      : ''
+  }
+  </section>
+  <section class="recent-section"><div class="section-head"><h2>Our mornings</h2>${
+    action('nav', `View all ${icon('right', 15)}`, 'text-link', 'mornings')
+  }</div>
+  ${
+    state.visits.length
+      ? `<div class="recent-grid">${state.visits.slice(0, 3).map(visitCard).join('')}</div>`
+      : action('new-visit', 'Save a past morning', 'secondary')
+  }</section>`;
+}
+function mornings() {
+  const filtered = state.visits.filter((v) =>
+    (!view.cafeId || v.cafeId === view.cafeId) && (!view.month || v.date.startsWith(view.month))
+  );
+  const months = [...new Set(state.visits.map((v) => v.date.slice(0, 7)))].sort().reverse();
+  return `<div class="page-head"><div><div class="eyebrow date-line"><span></span>The collection</div><h1>Our <em>mornings.</em></h1></div>${
+    action('new-visit', icon('plus', 17) + ' Save a morning', 'primary')
+  }</div>
+  <div class="filters"><label>Place<select id="filter-cafe"><option value="">All places</option>${
+    state.cafes.map((c) =>
+      `<option value="${h(c.id)}" ${c.id === view.cafeId ? 'selected' : ''}>${h(c.name)}</option>`
+    ).join('')
+  }</select></label><label>Month<select id="filter-month"><option value="">All months</option>${
+    months.map((m) =>
+      `<option value="${m}" ${m === view.month ? 'selected' : ''}>${
+        dateFormat(m + '-01', { month: 'long', year: 'numeric' })
+      }</option>`
+    ).join('')
+  }</select></label></div>
+  <div class="history-list">${
+    filtered.map(visitCard).join('') ||
+    '<div class="empty-state"><h3>No mornings here yet.</h3><p>Saved visits will appear here.</p></div>'
+  }</div>`;
+}
+function places() {
+  return `<div class="page-head"><div><div class="eyebrow date-line"><span></span>The café collection</div><h1>Our <em>places.</em></h1></div>${
+    action('add-cafe', icon('plus', 17) + ' Add a place', 'primary')
+  }</div><div class="section-head"><h2>Opening times</h2>${dateChoice()}</div><div class="cafe-grid">${
+    state.cafes.map((c) =>
+      `<button class="cafe-tile" data-action="cafe" data-id="${h(c.id)}"><span class="cafe-tile-meta">${
+        icon(c.usual ? 'cup' : 'pin', 24)
+      }${c.usual ? '<span>OUR USUAL</span>' : ''}</span><strong>${h(c.name)}</strong><span>${
+        h(c.detail)
+      }</span><small>${icon('clock', 14)} ${h(hours(c, view.date))}</small></button>`
+    ).join('') || '<div class="empty-state">Add the first café to your collection.</div>'
+  }</div>`;
+}
+function login() {
+  return `<div class="welcome-wrap"><div class="welcome"><div class="welcome-art"><img src="./assets/village-cafe.webp" alt="An illustrated neighborhood café"></div><div class="welcome-body"><span class="eyebrow">${
+    icon('lock', 14)
+  } Private invitation</span><h1>Our <em>Usual.</em></h1><p>A place for our mornings together.</p>${
+    store.configured
+      ? `<form id="auth-form" data-form="${pendingEmail ? 'verify' : 'request-code'}">${
+        pendingEmail
+          ? `<p class="subtle">Enter the code sent to <strong>${
+            h(pendingEmail)
+          }</strong>.</p><label>Email code<input autocomplete="one-time-code" inputmode="numeric" name="code" required autofocus></label>`
+          : '<label>Your invited email<input type="email" name="email" required autocomplete="email" placeholder="you@example.com"></label>'
+      }<p class="form-error" role="alert"></p><button class="primary" type="submit">${
+        pendingEmail ? 'Open our mornings' : 'Email me a code'
+      } ${icon('right', 16)}</button>${
+        pendingEmail ? action('change-email', 'Use another email', 'text-link') : ''
+      }</form>`
+      : '<p class="subtle">The private invitation opens once the two accounts are configured.</p>'
+  }${store.configured ? '' : action('demo', 'Explore the fictional demo', 'text-link')}</div></div></div>`;
+}
+function render() {
+  const identity = state.mode + '/' + (state.user?.id || '');
+  if (oldUser && oldUser !== identity) {
+    if (sheet.open) sheet.close();
+    shareText = '';
+    pickerContext = null;
+    view.page = 'today';
+    view.cafeId = null;
+    view.month = '';
+    view.date = todayNY();
+    lastMarkup = '';
+    clearTimeout(noticeTimer);
+    document.querySelector('#notice').textContent = '';
+  }
+  oldUser = identity;
+  shell();
+  const offline = !state.online
+    ? `<p class="status-ribbon">${icon('wifi', 16)} Offline reading · Reconnect to make changes.</p>`
+    : '';
+  const errors = state.error ? `<p class="status-ribbon" role="alert">${h(state.error)}</p>` : '';
+  const html = offline + errors +
+    (!state.user
+      ? login()
+      : view.page === 'mornings'
+      ? mornings()
+      : view.page === 'places'
+      ? places()
+      : today());
+  if (lastMarkup !== html) {
+    main.innerHTML = html;
+    lastMarkup = html;
+  }
+  main.removeAttribute('aria-busy');
+}
+function go(page, filter = null) {
+  if (sheet.open) sheet.close();
+  Object.assign(view, { page, cafeId: filter, month: '' });
+  const url = new URL(location.href);
+  url.hash = page === 'today' ? '' : page;
+  url.searchParams.delete('plan');
+  history.pushState({}, '', url);
+  render();
+  window.scrollTo({ top: 0 });
+  main.focus({ preventScroll: true });
+}
+function openSheet(title, body, kicker = '') {
+  if (!sheet.open) {
+    lastFocus = document.activeElement;
+    sheet.showModal();
+  }
+  panel.innerHTML = `<div class="sheet-handle"></div><div class="sheet-head"><div>${
+    kicker ? `<span class="eyebrow">${h(kicker)}</span>` : ''
+  }<h2 id="sheet-title" tabindex="-1">${
+    h(title)
+  }</h2></div><button class="close-btn icon-button" data-action="close" aria-label="Close">${
+    icon('close', 19)
+  }</button></div>${body}<p class="sheet-status" role="status" aria-live="polite"></p>`;
+  sheet.scrollTop = 0;
+  panel.querySelector('#sheet-title').focus({ preventScroll: true });
+}
+let noticeTimer;
+function notify(text) {
+  const box = sheet.open ? panel.querySelector('.sheet-status') : document.querySelector('#notice');
+  box.textContent = text;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => box.textContent = '', 4500);
+}
+sheet.addEventListener('close', () => {
+  if (sheet.open) return;
+  panel.innerHTML = '';
+  if (lastFocus?.isConnected) lastFocus.focus({ preventScroll: true });
+});
+sheet.addEventListener('click', (e) => {
+  if (e.target === sheet) {
+    const r = sheet.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) sheet.close();
+  }
+});
+
+const errorsHtml = '<p class="form-error" role="alert"></p>';
+const submit = (label) =>
+  `${errorsHtml}<button class="primary full" type="submit">${label} ${icon('right', 16)}</button>`;
+const days = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+function openVisit(id) {
+  const v = visit(id);
+  if (!v) return;
+  const c = cafe(v.cafeId);
+  const notes = ['runner', 'writer'].filter((role) => v.notes[role]).map((role) =>
+    `<div class="saved-note"><small class="eyebrow">${h(noteBy(role))}</small><blockquote>“${
+      h(v.notes[role])
+    }”</blockquote></div>`
+  ).join('');
+  openSheet(
+    placeName(v),
+    `<p class="info-line">${icon('calendar', 16)} ${fullDate(v.date)}</p>${notes}<div class="actions">${
+      action('note', v.notes[state.user.role] ? 'Edit your line' : 'Add a line', 'secondary', id)
+    }${action('edit-visit', 'Edit morning', 'secondary', id)}</div>${
+      c
+        ? `<div class="divider"></div>${
+          action('cafe-history', 'All mornings at ' + h(c.name) + ' ' + icon('right', 14), 'text-link', c.id)
+        }`
+        : ''
+    }`,
+    state.mode === 'demo' ? 'Fictional demo morning' : 'A saved morning',
+  );
+}
+function visitForm(v, p) {
+  const id = v?.id || '', linked = v?.planId || p?.id || '', day = v?.date || p?.date || todayNY();
+  const picked = v?.cafeId || p?.cafeId || '', custom = Boolean(v && !v.cafeId) || !state.cafes.length;
+  openSheet(
+    v ? 'Edit morning' : 'Save a morning',
+    `<form data-form="visit" data-id="${h(id)}" data-plan="${
+      h(linked)
+    }"><label>Date<input type="date" name="date" value="${day}" max="${todayNY()}" required></label><label>Where we went<select name="cafeId" required>${
+      !picked && !custom ? '<option value="" selected disabled>Choose a place</option>' : ''
+    }${
+      state.cafes.map((c) =>
+        `<option value="${h(c.id)}" ${picked === c.id ? 'selected' : ''}>${h(c.name)}</option>`
+      ).join('')
+    }<option value="elsewhere" ${
+      custom ? 'selected' : ''
+    }>Somewhere else / change of plans</option></select></label><label id="custom-place" ${
+      custom ? '' : 'hidden'
+    }>Where did you end up?<input name="place" maxlength="200" ${custom ? 'required' : ''} value="${
+      custom ? h(v?.place) : ''
+    }" placeholder="A walk around the Village"></label><label>Your line <small>Optional</small><textarea rows="2" name="note" maxlength="500" placeholder="One thing you remember…">${
+      h(v?.notes[state.user.role])
+    }</textarea></label><label class="check-row"><input type="checkbox" name="featured" ${
+      v?.featured || (!v && !state.visits.length) ? 'checked' : ''
+    }> Pin to the first screen</label>${submit('Save morning')}</form>`,
+    'Our mornings',
+  );
+}
+function cafeForm(id, returnToPicker = false) {
+  const c = cafe(id);
+  openSheet(
+    c ? 'Edit place' : 'Add a place',
+    `<form data-form="cafe" data-id="${h(id)}" data-return="${
+      returnToPicker ? 'picker' : ''
+    }"><label>Café name<input name="name" required maxlength="100" value="${
+      h(c?.name)
+    }" placeholder="Café name"></label><label>Apple Maps link<input type="url" inputmode="url" name="mapsUrl" required maxlength="2048" value="${
+      h(c?.mapsUrl)
+    }" placeholder="https://maps.apple.com/…"></label><label>One useful detail <small>Optional</small><textarea rows="2" maxlength="320" name="detail" placeholder="A table, an entrance, a favorite order…">${
+      h(c?.detail)
+    }</textarea></label><details class="hours-details"><summary>${
+      icon('clock', 16)
+    } Opening times <span>Optional</span></summary><p class="subtle">Add the days you know. Leave the others blank.</p><div class="weekday-inputs">${
+      days.map((d) =>
+        `<label>${d.charAt(0).toUpperCase() + d.slice(1)}<input type="time" name="${d}" value="${
+          h(c?.hours[d])
+        }"></label>`
+      ).join('')
+    }</div></details><label class="check-row"><input type="checkbox" name="usual" ${
+      c?.usual ? 'checked' : ''
+    }> Include in “Our usual”</label>${submit('Save place')}</form>`,
+    'Places',
+  );
+}
+function openCafe(id) {
+  const c = cafe(id);
+  if (!c) return;
+  openSheet(
+    c.name,
+    `<p>${h(c.detail)}</p><p class="info-line">${icon('clock', 16)} ${h(shortDate(view.date))} · ${
+      h(hours(c, view.date))
+    }</p>${mapsLink(c)}<div class="divider"></div><div class="actions">${
+      action('plan-cafe', 'Plan a morning here', 'primary', id)
+    }${action('edit-cafe', 'Edit place', 'secondary', id)}</div>${
+      action('cafe-history', 'View mornings here ' + icon('right', 16), 'text-link', id)
+    }`,
+    c.usual ? 'Our usual' : 'Our places',
+  );
+}
+function pickSheet(type, selected = '', rid = '', draftDate = '') {
+  const options = type === 'usual'
+    ? state.cafes.filter((c) => c.usual)
+    : type === 'new'
+    ? state.cafes.filter((c) => !c.usual)
+    : state.cafes;
+  pickerContext = { type, selected, rid };
+  const pid = rid && plan(rid), date = draftDate || pid?.date || view.date;
+  openSheet(
+    type === 'usual'
+      ? 'Our usual'
+      : type === 'new'
+      ? 'Somewhere new'
+      : rid
+      ? 'Change the plan'
+      : 'Plan a morning',
+    `<form data-form="plan" data-id="${
+      h(rid)
+    }"><label>Morning date<input name="date" type="date" min="${todayNY()}" required value="${
+      h(date)
+    }"></label>
+  ${
+      options.length
+        ? `<fieldset class="radio-list"><legend>Pick a café</legend>${
+          options.map((c) =>
+            `<label class="radio-place"><input type="radio" name="cafeId" value="${h(c.id)}" ${
+              c.id === (selected || options[0].id) ? 'checked' : ''
+            } required><span><strong>${h(c.name)}</strong>${
+              c.detail ? `<small>${h(c.detail)}</small>` : ''
+            }<small class="opening" data-hours="${h(c.id)}">${icon('clock', 13)} ${
+              h(hours(c, date))
+            }</small></span></label>`
+          ).join('')
+        }</fieldset>${submit('Save our plan')}`
+        : `<p class="subtle">${
+          type === 'usual'
+            ? 'Mark a café as “Our usual” when you add or edit a place.'
+            : 'Add a café to plan a morning here.'
+        }</p>`
+    }</form>
+  <div class="sheet-footer">${action('add-from-picker', icon('plus', 15) + ' Add a place', 'text-link')}${
+      type === 'usual' && !options.length ? action('show-places', 'See places', 'text-link') : ''
+    }</div>`,
+    'Where to this morning?',
+  );
+}
+function settings() {
+  const demo = state.mode === 'demo', status = store.pushStatus();
+  const copy = {
+    enabled: 'Nudges are on for this device.',
+    available: 'Allow a nudge from each other during a morning.',
+    demo: 'In the demo, you can try the Messages fallback.',
+    unsupported:
+      'On a compatible iPhone, add the app to your Home Screen and open it there. You can always use Messages.',
+    blocked: 'Notifications are off in your device settings. Messages is still available.',
+  };
+  openSheet(
+    'Settings',
+    `${
+      demo
+        ? `<section class="settings-block"><h3>Fictional demo</h3><p>These cafés and mornings are made up. Demo changes stay in this browser.</p><p class="field-label">Try the app as</p><div class="segmented">${
+          ['writer', 'runner'].map((role) =>
+            `<button data-action="role" data-id="${role}" aria-pressed="${state.user.role === role}">${
+              h(state.memberNames[role])
+            }</button>`
+          ).join('')
+        }</div></section>`
+        : `<section class="settings-block"><h3>Your account</h3><p>${
+          state.memberNames[state.user.role]
+            ? 'Signed in as ' + h(state.memberNames[state.user.role]) + '.'
+            : 'You’re signed in.'
+        }</p></section>`
+    }
+  <section class="settings-block"><h3>${icon('bell', 17)} Morning nudges</h3><p>${copy[status]}</p>${
+      status === 'available' ? action('enable-push', 'Enable notifications', 'secondary') : ''
+    }</section>
+  <section class="settings-block"><h3>Home Screen</h3><p>In Safari, tap Share, then Add to Home Screen.</p></section>
+  ${
+      demo
+        ? (store.configured ? action('private', 'Open private sign-in', 'primary') : '')
+        : action('sign-out', 'Sign out and clear this device', 'secondary')
+    }`,
+    'Our Usual',
+  );
+}
+function dateSheet() {
+  openSheet(
+    'Pick a morning',
+    `<form data-form="date"><label>New York date<input name="date" type="date" value="${h(view.date)}" ${
+      view.page === 'today' ? 'min="' + todayNY() + '"' : ''
+    } required></label>${submit('Use this date')}</form>`,
+  );
+}
+function setRoute() {
+  const tab = location.hash.slice(1);
+  view.page = ['today', 'places', 'mornings'].includes(tab) ? tab : 'today';
+  view.cafeId = null;
+  view.month = '';
+}
+async function followDeepLink() {
+  const target = new URL(location.href).searchParams.get('plan');
+  if (!target || !state.user) return;
+  // A nudge can reference a plan created after this phone last synchronized.
+  if (!plan(target) && state.online && state.mode === 'live') {
+    await store.refresh().catch(() => {});
+    if (!state.user || new URL(location.href).searchParams.get('plan') !== target) return;
+  }
+  const p = plan(target);
+  if (p) {
+    view.page = 'today';
+    view.date = p.date;
+    render();
+    requestAnimationFrame(() => document.querySelector('#shared-plan')?.scrollIntoView({ block: 'center' }));
+  } else notify('This plan is unavailable.');
+}
+async function sendNudge(id, kind) {
+  const identity = oldUser;
+  const result = await store.nudge(id, kind);
+  if (oldUser !== identity) return;
+  shareText = result.text;
+  openSheet(
+    'Morning nudge',
+    `<p role="status">${h(result.message)}</p><p class="message-draft">“${h(result.text)}”</p>${
+      action('share', icon('send', 16) + ' Share via Messages', 'primary')
+    }${action('close', 'Done', 'secondary')}`,
+  );
+}
+const handlers = {
+  'close': () => sheet.close(),
+  'nav': (id) => go(id),
+  'settings': settings,
+  'visit': openVisit,
+  'new-visit': () => visitForm(),
+  'save-plan': (id) => visitForm(null, plan(id)),
+  'edit-visit': (id) => visitForm(visit(id)),
+  'cafe': openCafe,
+  'add-cafe': () => cafeForm(''),
+  'edit-cafe': (id) => cafeForm(id),
+  'add-from-picker': () => {
+    pickerContext.date = panel.querySelector('[name=date]').value;
+    cafeForm('', true);
+  },
+  'date': dateSheet,
+  'pick': (id) => pickSheet(id),
+  'change-plan': (id) => pickSheet('all', plan(id).cafeId, id),
+  'plan-cafe': (id) => pickSheet('all', id),
+  'show-places': () => go('places'),
+  'cafe-history': (id) => go('mornings', id),
+  'view-plan': (id) => {
+    view.date = plan(id).date;
+    render();
+    document.querySelector('#shared-plan')?.scrollIntoView({ block: 'center' });
+  },
+  'note': (id) =>
+    openSheet(
+      'Your line',
+      `<form data-form="note" data-id="${h(id)}"><label>${
+        h(placeName(visit(id)))
+      }<textarea name="note" rows="3" maxlength="500">${
+        h(visit(id).notes[state.user.role])
+      }</textarea></label>${submit('Save your line')}</form>`,
+      'Our mornings',
+    ),
+  'role': async (id) => {
+    await store.switchRole(id);
+    settings();
+  },
+  'enable-push': async () => {
+    await store.enablePush();
+    settings();
+  },
+  'meet': (id) => sendNudge(id, 'meet'),
+  'heading': (id) => sendNudge(id, 'heading'),
+  'share': async () => {
+    const result = await shareNudge(shareText);
+    if (result === 'shared') notify('Shared using the system share sheet.');
+  },
+  'sign-out': async () => {
+    sheet.close();
+    await store.signOut();
+    pendingEmail = '';
+    render();
+    notify('Signed out on this device.');
+  },
+  'private': async () => {
+    sheet.close();
+    const url = new URL(location.href);
+    url.searchParams.delete('demo');
+    history.replaceState({}, '', url);
+    await store.leaveDemo();
+    render();
+  },
+  'demo': () => {
+    pendingEmail = '';
+    store.enterDemo();
+    render();
+  },
+  'change-email': () => {
+    pendingEmail = '';
+    render();
+  },
+};
+document.addEventListener('click', async (e) => {
+  const button = e.target.closest('[data-action]');
+  if (!button || button.disabled) return;
+  const handler = handlers[button.dataset.action];
+  if (!handler) return;
+  button.disabled = true;
+  try {
+    await handler(button.dataset.id);
+  } catch (error) {
+    notify(error.message || 'Try again in a moment.');
+  } finally {
+    button.disabled = false;
+  }
+});
+document.addEventListener('change', (e) => {
+  const el = e.target;
+  if (el.id === 'filter-cafe') {
+    view.cafeId = el.value;
+    render();
+  }
+  if (el.id === 'filter-month') {
+    view.month = el.value;
+    render();
+  }
+  if (el.name === 'cafeId' && el.closest('[data-form="visit"]')) {
+    const custom = el.value === 'elsewhere', field = document.querySelector('#custom-place');
+    field.hidden = !custom;
+    field.querySelector('input').required = custom;
+  }
+  if (el.name === 'date' && el.closest('[data-form="plan"]') && el.value) {
+    panel.querySelectorAll('[data-hours]').forEach((node) =>
+      node.innerHTML = icon('clock', 13) + ' ' + h(hours(cafe(node.dataset.hours), el.value))
+    );
+  }
+});
+async function handleForm(form, values) {
+  const id = form.dataset.id;
+  switch (form.dataset.form) {
+    case 'plan': {
+      await store.setPlan({ id: id || undefined, date: values.date, cafeId: values.cafeId });
+      view.date = values.date;
+      go('today');
+      notify('Morning planned.');
+      break;
+    }
+    case 'cafe': {
+      const hours = Object.fromEntries(days.filter((day) => values[day]).map((day) => [day, values[day]]));
+      const saved = await store.saveCafe({
+        id: id || undefined,
+        name: values.name,
+        mapsUrl: values.mapsUrl,
+        detail: values.detail,
+        hours,
+        usual: values.usual === 'on',
+      });
+      if (form.dataset.return === 'picker') {
+        const type = pickerContext?.type === 'usual' && !values.usual
+          ? 'all'
+          : pickerContext?.type === 'new' && values.usual
+          ? 'all'
+          : pickerContext?.type || 'all';
+        pickSheet(type, saved, pickerContext?.rid, pickerContext?.date);
+      } else go('places');
+      notify('Place saved.');
+      break;
+    }
+    case 'visit': {
+      const custom = values.cafeId === 'elsewhere';
+      const saved = await store.saveVisit({
+        id: id || undefined,
+        planId: form.dataset.plan || undefined,
+        date: values.date,
+        cafeId: custom ? null : values.cafeId,
+        place: custom ? values.place : undefined,
+        note: values.note,
+        featured: values.featured === 'on',
+      });
+      render();
+      if (saved && visit(saved)) openVisit(saved);
+      else sheet.close();
+      notify('Morning saved.');
+      break;
+    }
+    case 'note':
+      await store.saveNote(id, values.note);
+      openVisit(id);
+      notify('Your line is saved.');
+      break;
+    case 'date':
+      view.date = values.date;
+      sheet.close();
+      render();
+      break;
+    case 'request-code':
+      await store.requestCode(values.email);
+      pendingEmail = values.email.trim();
+      render();
+      break;
+    case 'verify':
+      await store.signIn(pendingEmail, values.code);
+      pendingEmail = '';
+      render();
+      followDeepLink();
+      break;
+  }
+}
+document.addEventListener('submit', async (event) => {
+  const form = event.target;
+  if (!form.dataset.form) return;
+  event.preventDefault();
+  if (form.dataset.busy) return;
+  const values = Object.fromEntries(new FormData(form)),
+    btn = form.querySelector('[type=submit]'),
+    label = btn.innerHTML;
+  form.dataset.busy = 'true';
+  btn.disabled = true;
+  btn.textContent = 'One moment…';
+  try {
+    await handleForm(form, values);
+  } catch (error) {
+    form.querySelector('.form-error').textContent = error.message || 'Couldn’t save. Try again.';
+  } finally {
+    delete form.dataset.busy;
+    btn.disabled = false;
+    btn.innerHTML = label;
+  }
+});
+window.addEventListener('popstate', () => {
+  if (sheet.open) sheet.close();
+  setRoute();
+  render();
+  followDeepLink();
+});
+let lastToday = todayNY();
+function refreshDay() {
+  const next = todayNY();
+  if (lastToday !== next && view.date === lastToday) view.date = next;
+  lastToday = next;
+  if (state.user) render();
+}
+window.addEventListener('pageshow', refreshDay);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) refreshDay();
+});
+setRoute();
+await store.init();
+store.subscribe(render);
+render();
+followDeepLink();
