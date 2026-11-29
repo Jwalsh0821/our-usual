@@ -14,6 +14,8 @@ Each database migration runs in a transaction. The CLI tracks which migrations i
 
 Migration `202611280005_morning_photos.sql` creates a private Supabase Storage bucket. The two approved accounts can read photos from saved mornings, and each person can add and remove their own. The app resizes pictures and re-encodes them as JPEGs before upload, discarding the original filenames and embedded camera metadata. Pictures opened on a phone can be read offline there. Signing out clears that phone’s private photo cache.
 
+Either person can delete an entire saved morning after confirming it in the app. The app removes that morning’s photos through the Storage API, then deletes the visit, its notes and its associated plan. If the connection is interrupted, reopening the same morning and confirming deletion again finishes the work.
+
 ## Web Push (optional)
 
 Start here after the app is live and both gift codes work. Messages sharing works with the two required public variables alone. To turn on lock-screen notifications:

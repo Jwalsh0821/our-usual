@@ -1,6 +1,7 @@
 import { cafeSearchUrl, greetingNY, nextMorningNY, openingTime, shareNudge, store, todayNY } from './store.js';
 import { icon, postmark, stamp, sunburst } from './graphics.js';
 import { preparePhoto } from './photo.js';
+import { installVisitSheetSizing } from './visit-sheet.js';
 
 const dateFormat = (day, opts) =>
   new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', ...opts }).format(new Date(day + 'T12:00:00Z'));
@@ -62,6 +63,7 @@ let oldUser = '', pendingEmail = '', shareText = '', pickerContext = null, lastF
 const main = document.querySelector('#main'),
   sheet = document.querySelector('#sheet'),
   panel = document.querySelector('#sheet-content');
+const setSheetVisit = installVisitSheetSizing(sheet);
 const pageStatus = document.createElement('div');
 let lastStatus = '', sheetDetail = null, lastSheetMarkup = '', lastShell = '';
 let selectedPhotoId = null, panelPhotoUrl = '';
@@ -376,13 +378,16 @@ function go(page, filter = null) {
   if (page === 'today') showOpeningGift();
 }
 function openSheet(title, body, kicker = '', detail = null) {
-  const markup = `<div class="sheet-handle"></div><div class="sheet-head"><div>${
+  const isVisit = detail?.type === 'visit';
+  const close = `<button class="close-btn icon-button" data-action="close" aria-label="Close">${icon('close', 19)}</button>`;
+  const toolbar = isVisit
+    ? `<div class="visit-toolbar"><button type="button" class="visit-grip" data-action="resize-visit">Full view</button>${close}</div>`
+    : '<div class="sheet-handle"></div>';
+  const markup = `${toolbar}<div class="sheet-head"><div>${
     kicker ? `<span class="eyebrow">${h(kicker)}</span>` : ''
   }<h2 id="sheet-title" tabindex="-1">${
     h(title)
-  }</h2></div><button class="close-btn icon-button" data-action="close" aria-label="Close">${
-    icon('close', 19)
-  }</button></div>${body}<p class="sheet-status" role="status" aria-live="polite"></p>`;
+  }</h2></div>${isVisit ? '' : close}</div>${body}<p class="sheet-status" role="status" aria-live="polite"></p>`;
   const sameDetail = sheet.open && detail && sheetDetail?.type === detail.type && sheetDetail.id === detail.id;
   if (sameDetail && markup === lastSheetMarkup) return;
   const scrollTop = sameDetail ? sheet.scrollTop : 0;
@@ -395,6 +400,7 @@ function openSheet(title, body, kicker = '', detail = null) {
   lastSheetMarkup = detail ? markup : '';
   clearPanelPhoto();
   panel.innerHTML = markup;
+  setSheetVisit(isVisit ? detail.id : null);
   sheet.scrollTop = scrollTop;
   const nextFocus = focusedAction && [...panel.querySelectorAll('[data-action]:not(:disabled)')]
     .find(button => button.dataset.action === focusedAction);
@@ -413,7 +419,7 @@ sheet.addEventListener('close', () => {
   sheetDetail = null;
   lastSheetMarkup = '';
   panel.innerHTML = '';
-  if (document.activeElement === document.body && lastFocus?.dataset.action) {
+  if ((document.activeElement === document.body || document.activeElement === main) && lastFocus?.dataset.action) {
     const opener = lastFocus.isConnected ? lastFocus : [...main.querySelectorAll('[data-action]')]
       .find(button => button.dataset.action === lastFocus.dataset.action && button.dataset.id === lastFocus.dataset.id);
     (opener || main).focus({ preventScroll: true });
@@ -448,7 +454,7 @@ function visitPicture(v) {
   return `<figure class="memory-photo" data-photo-id="${h(photo.id)}">
     <div class="photo-frame"><img hidden alt="${h('Photo from ' + placeName(v) + ' on ' + fullDate(v.date))}">
       <p role="status">Opening photo…</p></div>
-    <figcaption>${pages}${photo.userId === state.user.id ? action('remove-photo', 'Remove photo', 'text-link', photo.id) : ''}</figcaption>
+    <figcaption>${pages}${!v.deleting && photo.userId === state.user.id ? action('remove-photo', 'Remove photo', 'text-link', photo.id) : ''}</figcaption>
   </figure>`;
 }
 async function loadVisitPicture(id) {
@@ -483,12 +489,15 @@ function openVisit(id) {
       h(v.notes[role])
     }”</blockquote></div>`
   ).join('');
+  const controls = v.deleting
+    ? `<p>Deletion has started for this morning.</p>${action('delete-visit', 'Finish deletion', 'secondary', id)}`
+    : `<div class="actions">${action('note', v.notes[state.user.role] ? 'Edit your note' : 'Add a note', 'secondary', id)}${
+      action('add-photo', 'Add a photo', 'secondary', id)
+    }${action('edit-visit', 'Edit morning', 'text-link', id)}</div>`;
   openSheet(
     placeName(v),
     `${visitPicture(v)}
-    <p class="info-line">${icon('calendar', 16)} ${fullDate(v.date)}</p>${notes}<div class="actions">${
-      action('note', v.notes[state.user.role] ? 'Edit your note' : 'Add a note', 'secondary', id)
-    }${action('add-photo', 'Add a photo', 'secondary', id)}${action('edit-visit', 'Edit morning', 'text-link', id)}</div>${
+    <p class="info-line">${icon('calendar', 16)} ${fullDate(v.date)}</p>${notes}${controls}${
       c
         ? `<div class="divider"></div>${
           action('cafe-history', 'All mornings at ' + h(c.name) + ' ' + icon('right', 14), 'text-link', c.id)
@@ -571,7 +580,9 @@ function visitForm(v, p) {
       h(v?.notes[state.user.role])
     }</textarea></label><label class="check-row"><input type="checkbox" name="featured" ${
       v?.featured || (!v && !state.visits.length) ? 'checked' : ''
-    }> Feature on the gift screen</label>${submit('Save morning')}</form>`,
+    }> Feature on the gift screen</label>${submit('Save morning')}</form>${
+      v ? `<div class="sheet-footer">${action('delete-visit', 'Delete morning', 'text-link', id)}</div>` : ''
+    }`,
     'Our mornings',
   );
 }
@@ -725,7 +736,7 @@ function setRoute() {
 async function showOpeningGift() {
   if (giftRequest || view.giftVisitId || !state.user || !state.online || document.hidden || sheet.open ||
       view.page !== 'today' || !view.automaticDate || new URL(location.href).searchParams.has('plan')) return;
-  const pinned = state.visits.find(v => v.featured);
+  const pinned = state.visits.find(v => v.featured && !v.deleting);
   if (!pinned) return;
   const request = store.claimGiftOpening(pinned.id);
   giftRequest = request;
@@ -772,6 +783,16 @@ async function sendNudge(id, kind) {
   );
 }
 const handlers = {
+  'delete-visit': id => {
+    if (!state.online) { notify('Connect to delete a morning.'); return; }
+    const v = visit(id);
+    if (!v) { sheet.close(); return; }
+    openSheet('Delete this morning?', `<p><strong>${h(placeName(v))}</strong><br>${h(fullDate(v.date))}</p>
+      <p>This permanently deletes the morning, its notes and its photos for both of you.</p>
+      ${v.featured ? '<p>This is the memory chosen for the gift opening.</p>' : ''}
+      <form data-form="delete-visit" data-id="${h(v.id)}" data-date="${h(v.date)}" data-place="${h(v.place)}">
+        ${submit('Delete morning')}</form>${action('visit', 'Back to morning', 'text-link', id)}`);
+  },
   'cancel-plan': id => {
     const p = plan(id);
     if (!p || savedPlanVisit(p)) { render(); return; }
@@ -902,11 +923,13 @@ document.addEventListener('click', async (e) => {
   if (!button || button.disabled) return;
   const handler = handlers[button.dataset.action];
   if (!handler) return;
+  const openingVisit = !sheet.open && button.dataset.action === 'visit';
   // A delayed gift response must never move the screen after someone starts using it.
   giftRequest = null;
   button.disabled = true;
   try {
     await handler(button.dataset.id);
+    if (openingVisit && sheet.open) lastFocus = button;
   } catch (error) {
     notify(error.message || 'Try again in a moment.');
   } finally {
@@ -939,6 +962,15 @@ document.addEventListener('change', (e) => {
 async function handleForm(form, values) {
   const id = form.dataset.id;
   switch (form.dataset.form) {
+    case 'delete-visit': {
+      const owner = oldUser;
+      await store.deleteVisit(id, { date: form.dataset.date, place: form.dataset.place });
+      if (owner === oldUser && form.isConnected && sheet.open) {
+        go('mornings');
+        notify('Morning deleted.');
+      }
+      break;
+    }
     case 'photo': {
       const draft = photoDrafts.get(form), owner = oldUser;
       if (!draft?.blob) throw Error('Choose a photo first.');
