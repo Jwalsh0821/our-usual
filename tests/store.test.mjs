@@ -34,6 +34,68 @@ test('weekday hours, unknown hours and New York dates across the spring DST chan
   assert.equal(todayNY(new Date('2026-03-09T04:00:00Z')), '2026-03-09');
 });
 
+test('the demo recipient sees the pinned gift just once, even after switching people', async () => {
+  const pinned = store.state.visits.find(v => v.featured);
+  const other = store.state.visits.find(v => !v.featured);
+  store.switchRole('runner');
+  assert.equal(await store.claimGiftOpening(pinned.id), false);
+  store.switchRole('writer');
+  assert.equal(await store.claimGiftOpening(other.id), false);
+  assert.deepEqual(await Promise.all([store.claimGiftOpening(pinned.id), store.claimGiftOpening(pinned.id)]), [true, false]);
+  const { store: reopened } = await import('../app/store.js?demo-gift');
+  await reopened.init();
+  assert.equal(await reopened.claimGiftOpening(pinned.id), false);
+});
+
+test('private gift checks the New York date, server receipt and same signed-in account', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-25T04:59:59Z') });
+  const { config } = await import('../app/config.js');
+  const original = { ...config }, online = navigator.onLine;
+  t.after(() => {
+    Object.assign(config, original);
+    navigator.onLine = online;
+    localStorage.removeItem(prefix + 'auth');
+    localStorage.removeItem(prefix + 'private');
+  });
+  Object.assign(config, { supabaseUrl: 'https://gift-open.example.test', supabaseKey: 'test-key' });
+  const prefix = 'our-usual:' + new URL('../', import.meta.url).pathname + ':' + config.supabaseUrl + ':';
+  const user = { id: 'sample-recipient', role: 'writer' };
+  const auth = { userId: user.id, access: 'writer-token', expires: Date.now() / 1000 + 3600 };
+  const setAccount = id => localStorage.setItem(prefix + 'auth', JSON.stringify({ ...auth, userId: id }));
+  setAccount(user.id);
+  const visits = [{ id: 'later', featured: false }, { id: 'first', featured: true }];
+  localStorage.setItem(prefix + 'private', JSON.stringify({ user, cafes: [], plans: [], visits }));
+  navigator.onLine = false;
+  const { store: live } = await import('../app/store.js?private-gift');
+  await live.init();
+  let response = () => Response.json(true);
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push([new URL(url).pathname, options.headers.Authorization, JSON.parse(options.body).p_visit_id]);
+    return response();
+  });
+  navigator.onLine = true;
+  assert.equal(await live.claimGiftOpening('first'), false); // Still Christmas Eve in New York.
+  t.mock.timers.tick(1000);
+  assert.equal(await live.claimGiftOpening('later'), false);
+  navigator.onLine = false;
+  assert.equal(await live.claimGiftOpening('first'), false);
+  navigator.onLine = true;
+  setAccount('other-account');
+  assert.equal(await live.claimGiftOpening('first'), false);
+  assert.deepEqual(calls, []);
+  setAccount(user.id);
+  response = () => { throw Error('offline'); };
+  assert.equal(await live.claimGiftOpening('first'), false);
+  response = () => Response.json(true);
+  assert.equal(await live.claimGiftOpening('first'), true);
+  response = () => Response.json(false);
+  assert.equal(await live.claimGiftOpening('first'), false);
+  response = () => { setAccount('other-account'); return Response.json(true); };
+  assert.equal(await live.claimGiftOpening('first'), false);
+  assert.deepEqual(calls, Array(4).fill(['/rest/v1/rpc/claim_gift_opening', 'Bearer writer-token', 'first']));
+});
+
 test('greeting and default planning day follow the New York clock', () => {
   for (const [utc, greeting, nextDay] of [
     ['2026-07-02T06:00:00Z', 'Evening', '2026-07-02'],

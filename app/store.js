@@ -36,9 +36,9 @@ export function greetingNY(at = new Date()) {
   return 'Evening';
 }
 
-export function nextMorningNY(at = new Date()) {
+export function nextMorningNY(at = new Date(), todaySaved = false) {
   const today = todayNY(at);
-  if (Number(hourFormatter.format(at)) < 12) return today;
+  if (!todaySaved && Number(hourFormatter.format(at)) < 12) return today;
   const day = new Date(today + 'T12:00:00Z');
   day.setUTCDate(day.getUTCDate() + 1);
   return day.toISOString().slice(0, 10);
@@ -345,6 +345,30 @@ async function rpc(method, body, token) {
       throw Error('This plan is no longer available. Choose a café to plan again.');
     }
     throw error;
+  }
+}
+
+async function claimGiftOpening(visitId) {
+  const { mode, user } = state;
+  const eligible = () => user?.role === 'writer' && state.mode === mode && state.user?.id === user.id &&
+    state.visits.some(visit => visit.id === visitId && visit.featured);
+  if (!eligible()) return false;
+  try {
+    if (mode === 'demo') {
+      return await exclusive('demo-gift-opening', () => {
+        if (!eligible() || read('demoGiftOpened')) return false;
+        write('demoGiftOpened', true);
+        return true;
+      });
+    }
+    if (!navigator.onLine || todayNY() < '2026-12-25') return false;
+    const auth = await memberSession(user.id);
+    if (!eligible()) return false;
+    const claimed = await rpc('claim_gift_opening', { p_visit_id: visitId }, auth.access);
+    return claimed === true && eligible() && read('auth')?.userId === user.id;
+  } catch {
+    // Home remains available if the gift receipt service cannot be reached.
+    return false;
   }
 }
 
@@ -837,7 +861,7 @@ async function nudge(planId, kind) {
 
 export const store = {
   state, configured, emailCodes: config.emailCodes === true, init, refresh, setPlan, saveVisit, saveNote,
-  addPhoto, loadPhoto, removePhoto,
+  claimGiftOpening, addPhoto, loadPhoto, removePhoto,
   saveCafe, setCafeArchived, cancelPlan, requestCode, signIn, signInWithGiftCode, signOut, enablePush, pushStatus, nudge,
   subscribe(fn) { subscribers.add(fn); return () => subscribers.delete(fn); },
   enterDemo() {

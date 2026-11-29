@@ -1,6 +1,6 @@
 # Our Usual
 
-A private café planner and collection of mornings for two. The gift opens on a saved morning with a place, a date and an optional note. Each person can choose the next café and send either nudge.
+A private café planner and collection of mornings for two. Today shows your shared plan or invites you to pick a café. Saved mornings appear below, newest first.
 
 ## Christmas launch checklist
 
@@ -36,6 +36,8 @@ npx --yes supabase@2 db push
 
 ### 5. Prepare her first screen
 
+The recipient sees the featured morning once on her first online opening of Today on or after December 25, 2026 in New York. The app remembers that opening across devices. Both accounts can use Today before Christmas and keep saving new mornings. The giver can check the gift memory anytime in **Our mornings**.
+
 - If you have the prepared `private/first-cafe.sql` on your Mac, paste its contents into the private Supabase **SQL Editor** and click **Run**. This adds the first café to **Our usual** and pins the visit with its recorded date. The file stays on your Mac and is excluded from Git and the deployed website.
 - Sign in at the ordinary Pages URL with your own gift code. Open the saved memory in **Our mornings** and choose **Add a note** if you want to write something for her. If you're setting up a fresh copy without a private seed, use **Places → Add a place**, then **Our mornings → Save a morning**, pick the actual date and place, and check **Feature on the gift screen**.
 - If you have a picture from that morning, open the saved memory and tap **Add a photo → Choose a photo → Save photo**. Both of you can add pictures over time and remove ones you added. Pictures open inside the memory.
@@ -44,7 +46,7 @@ npx --yes supabase@2 db push
 
 ### 6. Test the gift and make the card
 
-1. On your iPhone, open the ordinary live URL in Safari. Use **Share → Add to Home Screen**, turn on **Open as Web App** if shown, then tap **Add**. Open the new icon and sign in. Check the date and any note on the first card. [Apple’s Home Screen instructions](https://support.apple.com/guide/iphone/iphea86e5236/ios)
+1. On your iPhone, open the ordinary live URL in Safari. Use **Share → Add to Home Screen**, turn on **Open as Web App** if shown, then tap **Add**. Open the new icon and sign in with your own code. Check the date and any note in **Our mornings**. [Apple’s Home Screen instructions](https://support.apple.com/guide/iphone/iphea86e5236/ios)
 2. Read a saved morning, switch to Airplane Mode and reopen it. Reconnect and confirm the app can load changes. During an active plan for today, try a nudge and open the Messages draft. For optional lock-screen delivery, finish the **Web Push** section of the [backend guide](supabase/README.md#web-push-optional), then test between the two installed apps.
 3. On December 24, open the app once more. A quiet Free project can pause after a week. If needed, use **Resume project** in Supabase and test the sign-in again. [Project pausing](https://supabase.com/docs/guides/platform/free-project-pausing)
 4. Give Codex the ordinary live Pages URL to generate the printable **“Pick our next morning?”** QR card. Give her the card and her own code together. Her first scan opens the sign-in screen. Home Screen installation and notifications can wait until she wants them.
