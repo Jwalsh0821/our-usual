@@ -1,5 +1,6 @@
 // Original marks for the loyalty card and its two café choices.
 const shapes = {
+  moon: '<path d="M20.4 14.2a8.5 8.5 0 0 1-10.7-11 9.1 9.1 0 1 0 10.7 11Z"/>',
   cup:
     '<path d="M3 10h13v4a6 6 0 0 1-6 6H9a6 6 0 0 1-6-6zM16 11h2a2.5 2.5 0 1 1 0 5h-2M2 22h17M7 7c-2-2 2-2 0-5M11 7c-2-2 2-2 0-5"/>',
   sun:

@@ -37,7 +37,7 @@ npx --yes supabase@2 db push
 ### 5. Prepare her first screen
 
 - If you have the prepared `private/first-cafe.sql` on your Mac, paste its contents into the private Supabase **SQL Editor** and click **Run**. This adds the first café to **Our usual** and pins the visit with its recorded date. The file stays on your Mac and is excluded from Git and the deployed website.
-- Sign in at the ordinary Pages URL with your own gift code. On **Today**, open the pinned morning and choose **Add a note** if you want to write something for her. If you're setting up a fresh copy without a private seed, use **Places → Add a place**, then **Our mornings → Save a morning**, pick the actual date and place, and check **Pin to the first screen**.
+- Sign in at the ordinary Pages URL with your own gift code. Open the saved memory in **Our mornings** and choose **Add a note** if you want to write something for her. If you're setting up a fresh copy without a private seed, use **Places → Add a place**, then **Our mornings → Save a morning**, pick the actual date and place, and check **Feature on the gift screen**.
 - Add another café before giving the gift under **Places → Add a place**. The name is enough. Under **Café details** you can add opening times, a specific Apple Maps link, or mark a favorite. When a place has no listing link, the app searches Apple Maps by name in the West Village. You can also add a café while planning under **Somewhere new**. A future plan becomes a visit when one of you saves the morning.
 
 ### 6. Test the gift and make the card

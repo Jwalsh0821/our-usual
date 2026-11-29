@@ -22,7 +22,7 @@ Object.defineProperty(globalThis, 'navigator', {
   value: { onLine: true, userAgent: 'iPhone', platform: 'iPhone' }, configurable: true,
 });
 
-const { store, todayNY, openingTime, messagesUrl, shareNudge } = await import('../app/store.js');
+const { store, todayNY, greetingNY, nextMorningNY, openingTime, messagesUrl, shareNudge } = await import('../app/store.js');
 await store.init();
 
 test('weekday hours, unknown hours and New York dates across the spring DST change', () => {
@@ -32,6 +32,20 @@ test('weekday hours, unknown hours and New York dates across the spring DST chan
   assert.equal(openingTime(cafe, '2026-03-08'), null);
   assert.equal(todayNY(new Date('2026-03-09T03:59:59Z')), '2026-03-08');
   assert.equal(todayNY(new Date('2026-03-09T04:00:00Z')), '2026-03-09');
+});
+
+test('greeting and default planning day follow the New York clock', () => {
+  for (const [utc, greeting, nextDay] of [
+    ['2026-07-02T06:00:00Z', 'Evening', '2026-07-02'],
+    ['2026-07-02T09:00:00Z', 'Morning', '2026-07-02'],
+    ['2026-07-02T16:00:00Z', 'Afternoon', '2026-07-03'],
+    ['2026-12-31T22:00:00Z', 'Evening', '2027-01-01'],
+    ['2027-01-01T03:00:00Z', 'Evening', '2027-01-01'],
+  ]) {
+    const at = new Date(utc);
+    assert.equal(greetingNY(at), greeting);
+    assert.equal(nextMorningNY(at), nextDay);
+  }
 });
 
 test('a café name produces an Apple Maps search; explicit listing links are validated and preserved', async () => {
@@ -122,6 +136,7 @@ test('private names refresh from membership, and each account sends either nudge
   assert.deepEqual(live.state.memberNames, {});
 
   const sent = [];
+  let nudgeStatus = 'accepted';
   let membershipReads = 0, interruptWithPoll = false;
   const tables = {
     approved_members: [{ user_id: 'writer-id', role: 'writer', name: 'Sample A' }, { user_id: 'runner-id', role: 'runner', name: 'Sample B' }],
@@ -134,7 +149,7 @@ test('private names refresh from membership, and each account sends either nudge
     const { pathname, searchParams } = new URL(url);
     if (pathname === '/functions/v1/nudge') {
       sent.push([options.headers.Authorization, JSON.parse(options.body)]);
-      return Response.json({ status: 'accepted' });
+      return Response.json({ status: nudgeStatus });
     }
     const table = pathname.split('/').pop();
     if (table === 'approved_members') {
@@ -163,6 +178,7 @@ test('private names refresh from membership, and each account sends either nudge
     assert.equal(live.state.user.role, person);
     assert.deepEqual(live.state.memberNames, { writer: 'Sample A', runner: 'Sample B' });
     assert.deepEqual(live.state.visits[0].notes, { runner: 'Sample note' });
+    nudgeStatus = 'accepted';
     for (const kind of ['meet', 'heading']) {
       const [first, duplicate] = await Promise.all([live.nudge('current', kind), live.nudge('current', kind)]);
       assert.equal(first.status, 'sent');
@@ -170,6 +186,13 @@ test('private names refresh from membership, and each account sends either nudge
       assert.deepEqual(sent.pop(), ['Bearer ' + person + '-access', { plan_id: 'current', kind }]);
       assert.equal(sent.length, 0);
     }
+    nudgeStatus = 'unavailable';
+    const unavailable = await live.nudge('current', 'meet');
+    const partner = person === 'writer' ? 'Sample B' : 'Sample A';
+    assert.equal(unavailable.status, 'unavailable');
+    assert.ok(unavailable.message.includes(partner));
+    assert.match(unavailable.message, /Home Screen.*Settings → Enable notifications/);
+    assert.deepEqual(sent.pop(), ['Bearer ' + person + '-access', { plan_id: 'current', kind: 'meet' }]);
   }
   navigator.onLine = false;
   let closed = false;
@@ -246,4 +269,28 @@ test('gift codes open an approved session, reject invalid credentials, and stay 
   assert.equal(live.state.user, null);
   assert.equal(localStorage.getItem(cacheKey + 'auth'), null);
   assert.equal(localStorage.getItem(cacheKey + 'private'), null);
+});
+
+test('a shared date collision explains how to change the existing plan or visit', async t => {
+  const { config } = await import('../app/config.js');
+  const original = { ...config }, online = navigator.onLine;
+  t.after(() => { Object.assign(config, original); navigator.onLine = online; });
+  Object.assign(config, { supabaseUrl: 'https://date-conflict.example.test', supabaseKey: 'test-key' });
+  const cacheKey = 'our-usual:' + new URL('../', import.meta.url).pathname + ':' + config.supabaseUrl + ':';
+  const user = { id: 'sample-member', role: 'writer' };
+  localStorage.setItem(cacheKey + 'auth', JSON.stringify({ userId: user.id, access: 'test-access', expires: Date.now() / 1000 + 3600 }));
+  localStorage.setItem(cacheKey + 'private', JSON.stringify({ user, cafes: [{ id: 'a', name: 'Fictional café' }], plans: [], visits: [] }));
+  navigator.onLine = false;
+  const { store: live } = await import('../app/store.js?date-conflict');
+  await live.init();
+  navigator.onLine = true;
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    calls.push(new URL(url).pathname);
+    return Response.json({ code: '23505', message: 'duplicate key value violates unique constraint' }, { status: 409 });
+  });
+  const date = todayNY();
+  await assert.rejects(live.setPlan({ id: 'existing-plan', date, cafeId: 'a' }), /already a plan for this date/);
+  await assert.rejects(live.saveVisit({ id: 'existing-visit', date, cafeId: 'a' }), /already saved.*Our mornings/);
+  assert.deepEqual(calls, ['/rest/v1/rpc/set_plan', '/rest/v1/rpc/save_visit']);
 });

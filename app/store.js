@@ -11,6 +11,9 @@ const weekdayKeys = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const dateFormatter = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit',
 });
+const hourFormatter = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York', hour: 'numeric', hourCycle: 'h23',
+});
 const empty = () => ({ cafes: [], plans: [], visits: [], memberNames: {} });
 const subscribers = new Set();
 const state = { mode: 'live', user: null, online: navigator.onLine, error: '', ...empty() };
@@ -22,6 +25,21 @@ let refreshesInFlight = 0;
 export function todayNY(at = new Date()) {
   const parts = Object.fromEntries(dateFormatter.formatToParts(at).map(p => [p.type, p.value]));
   return [parts.year, parts.month, parts.day].join('-');
+}
+
+export function greetingNY(at = new Date()) {
+  const hour = Number(hourFormatter.format(at));
+  if (hour >= 5 && hour < 12) return 'Morning';
+  if (hour >= 12 && hour < 17) return 'Afternoon';
+  return 'Evening';
+}
+
+export function nextMorningNY(at = new Date()) {
+  const today = todayNY(at);
+  if (Number(hourFormatter.format(at)) < 12) return today;
+  const day = new Date(today + 'T12:00:00Z');
+  day.setUTCDate(day.getUTCDate() + 1);
+  return day.toISOString().slice(0, 10);
 }
 
 function checkDate(value) {
@@ -103,7 +121,7 @@ function writeDemo(fn) {
 }
 
 class ApiError extends Error {
-  constructor(message, status) { super(message); this.status = status; }
+  constructor(message, status, code) { super(message); this.status = status; this.code = code; }
 }
 async function request(path, { method = 'GET', body, token, headers = {} } = {}) {
   if (!configured) throw Error('Private sign-in is available after the two accounts are configured.');
@@ -120,7 +138,7 @@ async function request(path, { method = 'GET', body, token, headers = {} } = {})
   const raw = await response.text();
   let data;
   try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
-  if (!response.ok) throw new ApiError(data?.message || data?.msg || data?.error_description || data?.error || 'The request failed. Try again.', response.status);
+  if (!response.ok) throw new ApiError(data?.message || data?.msg || data?.error_description || data?.error || 'The request failed. Try again.', response.status, data?.code);
   return data;
 }
 
@@ -276,8 +294,18 @@ async function afterWrite(fn) {
   if (read('auth')?.userId === auth.userId && state.mode === 'live') await refresh().catch(() => {});
   return (Array.isArray(record) ? record[0] : record)?.id;
 }
-function rpc(method, body, token) {
-  return request('/rest/v1/rpc/' + method, { method: 'POST', body, token });
+async function rpc(method, body, token) {
+  try {
+    return await request('/rest/v1/rpc/' + method, { method: 'POST', body, token });
+  } catch (error) {
+    if (error.code === '23505' && method === 'set_plan') {
+      throw Error('There is already a plan for this date. Choose another date or open the existing plan.');
+    }
+    if (error.code === '23505' && method === 'save_visit') {
+      throw Error('A morning is already saved for this date or plan. Open it in Our mornings.');
+    }
+    throw error;
+  }
 }
 
 export function cafeSearchUrl(name) {
@@ -425,14 +453,16 @@ async function openPrivateSession(auth) {
 }
 function pushStatus() {
   if (state.mode === 'demo') return 'demo';
+  if (!config.vapidPublicKey) return 'unconfigured';
   const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const installed = navigator.standalone || window.matchMedia('(display-mode: standalone)').matches;
-  if (!config.vapidPublicKey || !('PushManager' in window) || !('Notification' in window) || !navigator.serviceWorker || (ios && !installed)) return 'unsupported';
+  if (ios && !installed) return 'install';
+  if (!('PushManager' in window) || !('Notification' in window) || !navigator.serviceWorker) return 'unsupported';
   if (Notification.permission === 'denied') return 'blocked';
   return pushEnabled ? 'enabled' : 'available';
 }
 async function checkPush() {
-  if (!state.user || state.mode !== 'live' || ['unsupported', 'blocked'].includes(pushStatus())) return;
+  if (!state.user || !['available', 'enabled'].includes(pushStatus())) return;
   const userId = state.user.id;
   try {
     const registration = await navigator.serviceWorker.getRegistration(new URL('../', import.meta.url));
@@ -444,9 +474,12 @@ async function checkPush() {
 }
 async function enablePush() {
   requireMember();
-  if (state.mode === 'demo') throw Error('Notifications are available in the private app. You can try sharing a message here.');
-  if (pushStatus() === 'unsupported') throw Error('On iPhone, open this app from your Home Screen to allow nudges. You can also use Messages.');
-  if (pushStatus() === 'blocked') throw Error('Notifications are turned off in your device settings. You can use Messages.');
+  const status = pushStatus();
+  if (status === 'demo') throw Error('Notifications are available in the private app. You can try sharing a message here.');
+  if (status === 'install') throw Error('Open Our Usual from your Home Screen to enable notifications.');
+  if (status === 'unconfigured') throw Error('Push notifications haven’t been set up for this app. You can use Messages.');
+  if (status === 'unsupported') throw Error('This browser can’t receive push notifications. You can use Messages.');
+  if (status === 'blocked') throw Error('Allow notifications for Our Usual in your device settings.');
   const userId = state.user.id;
   // Keep the permission request directly within the opt-in button’s activation.
   if (await Notification.requestPermission() !== 'granted') throw Error('Notifications are off. You can still use Messages.');
@@ -495,7 +528,6 @@ const nudgeResults = {
   accepted: ['sent', 'The push service accepted your nudge.'],
   already_sent: ['already_sent', 'This nudge was already sent to the push service.'],
   pending: ['uncertain', 'Your nudge is still being processed.'],
-  unavailable: ['unavailable', 'No device is ready for nudges. You can use Messages.'],
   failed: ['failed', 'The push service could not send your nudge. You can use Messages.'],
   uncertain: ['uncertain', 'The push service could not confirm your nudge. You can use Messages.'],
 };
@@ -511,9 +543,10 @@ async function nudge(planId, kind) {
   const text = kind === 'meet' ? 'Meet me back at ' + (cafe?.name || 'the café') + ' ☕' : 'Heading back to ' + (cafe?.name || 'the café') + ' ☕';
   if (!navigator.onLine) return { status: 'unavailable', message: 'You’re offline. You can still open a draft in Messages.', text };
   if (state.mode === 'demo') return { status: 'unavailable', message: 'Demo nudges stay here. Try sharing a message instead.', text };
-  if (!config.vapidPublicKey) return { status: 'unavailable', message: 'Push is off. You can use Messages.', text };
+  if (!config.vapidPublicKey) return { status: 'unavailable', message: 'Push notifications haven’t been set up for this app. You can use Messages.', text };
   const id = state.user.id + ':' + planId + ':' + kind;
   if (nudgesInFlight.has(id)) return nudgesInFlight.get(id);
+  const recipient = state.memberNames[roles.find(role => role !== state.user.role)] || 'your partner';
   const send = (async () => {
     let auth;
     try { auth = await memberSession(); }
@@ -525,6 +558,10 @@ async function nudge(planId, kind) {
       const response = await request('/functions/v1/nudge', {
         method: 'POST', token: auth.access, body: { plan_id: planId, kind },
       });
+      if (response?.status === 'unavailable') {
+        return { status: 'unavailable', text,
+          message: `To receive nudges, ${recipient} can open Our Usual from their Home Screen and tap Settings → Enable notifications.` };
+      }
       const [status, message] = nudgeResults[response?.status] || nudgeResults.uncertain;
       if (status === 'sent' && response.totalDevices > response.acceptedDevices) {
         return { status, text, message: `The push service accepted your nudge for ${response.acceptedDevices} of ${response.totalDevices} devices.` };
