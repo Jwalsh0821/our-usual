@@ -42,7 +42,7 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }
     }));
     await page.goto(base + '?demo=1#mornings');
     const open = page.locator('[data-action="visit"][data-id="sample"]');
-    const sheet = page.getByRole('dialog');
+    const sheet = page.locator('#sheet');
     const toggle = sheet.locator('.visit-grip');
     const button = name => sheet.getByRole('button', { name, exact: true });
     await open.click();
@@ -99,12 +99,16 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }
       assert.equal(await toggle.count(), 0);
       await sheet.getByLabel('Choose photos').setInputFiles({ name: 'fixture.png', mimeType: 'image/png', buffer: image });
       await button('Save photo').click();
-      await sheet.locator('.memory-photo img').waitFor();
+      await button(`Open photo ${i + 1} of ${i + 1}`).waitFor();
       await full();
     }
-    await button('Previous photo').click();
-    await sheet.getByText('1 of 2', { exact: true }).waitFor();
+    const firstPhoto = button('Open photo 1 of 2');
+    await button('Open photo 2 of 2').click();
+    const viewer = page.locator('#photo-viewer');
+    await viewer.getByRole('button', { name: 'Previous photo' }).click();
+    await viewer.getByRole('button', { name: 'Back to morning' }).click();
     await full();
+    assert.ok(await firstPhoto.evaluate(el => el === document.activeElement));
     await button('Edit your note').scrollIntoViewIfNeeded();
     assert.ok(await sheet.evaluate(el => el.scrollTop > 0 && el.scrollWidth === el.clientWidth));
     const gripBox = await toggle.boundingBox();
