@@ -38,19 +38,34 @@ def sql(query, user=None, role=None, denied=False, expected_error=None):
 
 def run():
     # Stock Postgres supplies the real RLS and transaction engine. Only Auth's
-    # user IDs and request claims are simulated; the deployed migration is exact.
+    # users and request claims are simulated; the deployed migrations are exact.
     sql("""create schema auth;
         create role anon; create role authenticated; create role service_role bypassrls;
-        create table auth.users(id uuid primary key);
+        create table auth.users(id uuid primary key, email text, email_confirmed_at timestamptz);
         create function auth.uid() returns uuid language sql stable as
           $$select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid$$;
         grant usage on schema auth to authenticated;
     """)
     for migration in sorted((ROOT / "migrations").glob("*.sql")):
         sql(migration.read_text())
-    sql(f"""insert into auth.users values ('{RUNNER}'),('{WRITER}'),('{THIRD}');
+    sql(f"""insert into auth.users values
+        ('{RUNNER}','first@example.invalid',now()),('{WRITER}','second@example.invalid',null),
+        ('{THIRD}','third@example.invalid',now());
       insert into public.approved_members values
         ('{RUNNER}','runner','Demo runner'),('{WRITER}','writer','Demo writer');""")
+    sql(f"""insert into usual_private.gift_logins values
+        ('{RUNNER}',repeat('1',64)),('{WRITER}',repeat('2',64));""")
+    assert sql("select gift_login_email(repeat('1',64))", role="anon") == "first@example.invalid"
+    for hash_value in ["repeat('2',64)", "repeat('3',64)", "'%'", "null"]:
+        assert sql(f"select gift_login_email({hash_value}) is null", role="anon") == "t"
+    for role in ["anon", "authenticated"]:
+        sql("select * from usual_private.gift_logins", role=role, denied=True)
+        sql("delete from usual_private.gift_logins", role=role, denied=True)
+    sql(f"insert into usual_private.gift_logins values ('{THIRD}',repeat('3',64))",
+        expected_error="foreign key constraint")
+    sql(f"update auth.users set email_confirmed_at = now() where id = '{WRITER}'")
+    assert sql("select gift_login_email(repeat('2',64))", role="anon") == "second@example.invalid"
+    print("PASS gift lookup requires an exact match and confirmed member; client roles cannot list or edit mappings")
     cafe = sql("""insert into cafes(name,maps_url,hours) values
       ('Example A','https://maps.apple.com/?q=Example','{"mon":"07:00"}') returning id""", RUNNER)
     other = sql("insert into cafes(name,maps_url) values ('Example B','https://maps.apple/p/fictional-place') returning id", WRITER)

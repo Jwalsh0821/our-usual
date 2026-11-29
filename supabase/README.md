@@ -4,13 +4,15 @@ Use a dedicated project. The public app needs its project URL and publishable ke
 
 ## Private accounts and data
 
-Follow the [Christmas launch checklist](../README.md#christmas-launch-checklist) to install the migrations, configure the email sender, approve the two account UUIDs and pin the gift morning. Keep the Data API enabled for the `public` schema. The `usual_private` schema holds the device subscriptions and nudge receipts and should stay outside the list of exposed schemas.
+Follow the [Christmas launch checklist](../README.md#christmas-launch-checklist) to install the migrations, create two confirmed Auth users, enroll their gift codes and pin the gift morning. Keep the Data API enabled for the `public` schema. The `usual_private` schema holds gift-code lookup hashes, device subscriptions and nudge receipts and should stay outside the list of exposed schemas.
+
+Each 20-character code is generated locally with 100 bits of randomness. The private enrollment sheet sets up a lookup hash for each approved account. At sign-in the app sends the hash to `gift_login_email` and uses the matching address and normalized code with Supabase Auth password sign-in. The app stores its session on the device and clears it on sign-out.
 
 Each database migration runs in a transaction. The CLI tracks which migrations it has applied, so future `db push` runs apply only new versions. The two unique account slots both have access to the same nudge options. Notes are tied to the authenticated author's UUID.
 
 ## Web Push (optional)
 
-Start here after the app is live and your email sign-in works. Messages sharing works with the two required public variables alone. To turn on lock-screen notifications:
+Start here after the app is live and both gift codes work. Messages sharing works with the two required public variables alone. To turn on lock-screen notifications:
 
 1. In a private terminal, generate one VAPID key pair. Save both halves in your password manager. Use the same pair across deployments so enrolled devices keep working.
 
@@ -53,6 +55,6 @@ node --test supabase/tests/nudge.test.mjs
 python3 supabase/tests/postgres.py
 ```
 
-The PostgreSQL test applies the actual migrations with fixture IDs and simulated Auth request claims. It checks shared decisions, concurrent visit saves, separate notes, date and place corrections, allowlisting, RLS, and per-morning nudge claims. The handler test checks the HTTP boundary, push outcomes, uncertainty and duplicate suppression. Hosted email delivery and installed-iPhone notification behavior require the configured project and phones.
+The PostgreSQL test applies the actual migrations with fixture IDs and simulated Auth request claims. It checks shared decisions, concurrent visit saves, separate notes, date and place corrections, allowlisting, RLS, and per-morning nudge claims. The tests also cover code normalization, lookup access and session cleanup. The handler test checks the HTTP boundary, push outcomes, uncertainty and duplicate suppression. Test notification delivery on the two installed iPhones.
 
-During development, a separate disposable integration run used GoTrue v2.198.0, PostgREST v13.0.7, PostgreSQL 16 and the actual Deno sender. Three fictional accounts exchanged admin-generated email codes for real JWTs. Both approved JWTs changed the shared plan and saved one visit concurrently with separate notes. The third JWT read zero visits or notes and received HTTP 403 at the sender. A synthetic push receiver also decrypted the sender's signed, encrypted payload locally. SMTP delivery, a hosted deployment and a real device receipt remain launch checks.
+During development, a separate disposable integration run used GoTrue v2.198.0, PostgREST v13.0.7, PostgreSQL 16 and the actual Deno sender. Three fictional accounts exchanged admin-generated email codes for real JWTs. Both approved JWTs changed the shared plan and saved one visit concurrently with separate notes. The third JWT read zero visits or notes and received HTTP 403 at the sender. A synthetic push receiver also decrypted the sender's signed, encrypted payload locally. A physical device receipt remains a launch check.
