@@ -46,12 +46,17 @@ function cardNote(v) {
   return { text: v.notes[author], signature: state.memberNames?.[author] };
 }
 const brand = '<span class="brand"><img src="./assets/bear-postmark.svg" width="39" height="39" alt=""><span>Our Usual</span></span>';
-const view = { page: 'today', date: todayNY(), automaticDate: true, giftFirst: false, cafeId: null, month: '', linkedPlanId: null };
+const view = { page: 'today', date: todayNY(), automaticDate: true, giftVisitId: null, cafeId: null, month: '', linkedPlanId: null };
+let giftRequest = null;
+function leaveGift() {
+  giftRequest = null;
+  view.giftVisitId = null;
+}
 function selectMorning(day, linkedPlanId = null) {
   view.linkedPlanId = linkedPlanId;
   view.date = day;
   view.automaticDate = false;
-  view.giftFirst = false;
+  leaveGift();
 }
 let oldUser = '', pendingEmail = '', shareText = '', pickerContext = null, lastFocus = null, lastMarkup = '';
 const main = document.querySelector('#main'),
@@ -177,8 +182,8 @@ function planCard(p) {
     p.date >= todayNY() ? action('change-plan', 'Change plan', active ? 'text-link' : 'secondary', p.id) : ''
   }${action('cancel-plan', 'Cancel plan', 'text-link', p.id)}</div></div>`;
 }
-function morningPlanner(p, completed, remaining, now) {
-  let title = view.giftFirst ? 'Pick our next morning?' : view.automaticDate && view.date === now ? 'Where to this morning?' : 'Choose a café';
+function morningPlanner(p, completed, remaining, now, gift) {
+  let title = gift ? 'Pick our next morning?' : view.automaticDate && view.date === now ? 'Where to this morning?' : 'Choose a café';
   if (completed) title = 'Our saved morning';
   else if (p) title = p.date === now ? 'Today’s plan' : (p.date > now ? 'Our next morning' : 'An earlier plan');
   const content = completed ? `<div id="shared-plan">${featuredCard(completed)}</div>` : p ? planCard(p) :
@@ -207,14 +212,17 @@ function today() {
   const ending = member || (christmas ? 'Christmas' : greeting.toLowerCase());
   const openPlans = state.plans.filter(p => !savedPlanVisit(p)).sort((a, b) => a.date.localeCompare(b.date));
   if (view.linkedPlanId) view.date = linkedMorningDate(view.linkedPlanId) || view.date;
-  else if (view.automaticDate) view.date = openPlans.find(p => p.date >= now)?.date || nextMorningNY(instant);
+  else if (view.automaticDate) {
+    const upcoming = openPlans.find(p => p.date >= now);
+    view.date = upcoming?.date || nextMorningNY(instant, state.visits.some(v => v.date === now));
+  }
   const p = openPlans.find(plan => plan.date === view.date);
   const completed = state.visits.find(v => v.date === view.date);
-  const featured = state.visits.find(v => v.featured) || state.visits[0];
-  const planner = morningPlanner(p, completed, openPlans.filter(other => other.date !== view.date), now);
-  const memory = view.giftFirst && featured && featured.id !== completed?.id ? featuredCard(featured) : '';
+  const featured = view.giftVisitId && state.visits.find(v => v.featured && v.id === view.giftVisitId);
+  const planner = morningPlanner(p, completed, openPlans.filter(other => other.date !== view.date), now, featured);
+  const memory = featured && featured.id !== completed?.id ? featuredCard(featured) : '';
   const showPrint = !memory && !completed;
-  const recent = (view.giftFirst
+  const recent = (featured
     ? state.visits.filter(v => v.id !== featured?.id && v.id !== completed?.id)
     : state.visits).slice(0, 2);
   return `<div class="greeting"><div><div class="eyebrow date-line"><span></span>${
@@ -307,8 +315,7 @@ function render() {
   const identity = state.mode + '/' + (state.user?.id || '');
   if (identity !== oldUser) {
     view.linkedPlanId = null;
-    // Give a fresh sign-in its keepsake. Reopening an existing session starts with the plan.
-    view.giftFirst = Boolean(state.user && (oldUser === 'live/' || (state.mode === 'demo' && !state.plans.length)));
+    leaveGift();
     view.automaticDate = true;
   }
   if (oldUser && oldUser !== identity) {
@@ -317,9 +324,7 @@ function render() {
     if (sheet.open) sheet.close();
     shareText = '';
     pickerContext = null;
-    view.page = 'today';
-    view.cafeId = null;
-    view.month = '';
+    setRoute();
     view.date = todayNY();
     lastMarkup = '';
     clearTimeout(noticeTimer);
@@ -359,7 +364,7 @@ function render() {
 function go(page, filter = null) {
   view.linkedPlanId = null;
   if (sheet.open) sheet.close();
-  view.giftFirst = false;
+  leaveGift();
   Object.assign(view, { page, cafeId: filter, month: '' });
   const url = new URL(location.href);
   url.hash = page === 'today' ? '' : page;
@@ -368,6 +373,7 @@ function go(page, filter = null) {
   render();
   window.scrollTo({ top: 0 });
   main.focus({ preventScroll: true });
+  if (page === 'today') showOpeningGift();
 }
 function openSheet(title, body, kicker = '', detail = null) {
   const markup = `<div class="sheet-handle"></div><div class="sheet-head"><div>${
@@ -709,11 +715,31 @@ function dateSheet() {
   );
 }
 function setRoute() {
+  leaveGift();
   view.linkedPlanId = null;
   const tab = location.hash.slice(1);
   view.page = ['today', 'places', 'mornings'].includes(tab) ? tab : 'today';
   view.cafeId = null;
   view.month = '';
+}
+async function showOpeningGift() {
+  if (giftRequest || view.giftVisitId || !state.user || !state.online || document.hidden || sheet.open ||
+      view.page !== 'today' || !view.automaticDate || new URL(location.href).searchParams.has('plan')) return;
+  const pinned = state.visits.find(v => v.featured);
+  if (!pinned) return;
+  const request = store.claimGiftOpening(pinned.id);
+  giftRequest = request;
+  const opened = await request;
+  if (giftRequest !== request) return;
+  giftRequest = null;
+  if (opened && visit(pinned.id)?.featured) {
+    view.giftVisitId = pinned.id;
+    render();
+  }
+}
+function openLanding() {
+  if (new URL(location.href).searchParams.has('plan')) return followDeepLink();
+  return showOpeningGift();
 }
 async function followDeepLink() {
   const target = new URL(location.href).searchParams.get('plan');
@@ -838,6 +864,7 @@ const handlers = {
   },
   'sign-out': async () => {
     sheet.close();
+    history.replaceState({}, '', new URL('.', location.href));
     await store.signOut();
     pendingEmail = '';
     render();
@@ -855,6 +882,7 @@ const handlers = {
     pendingEmail = '';
     store.enterDemo();
     render();
+    showOpeningGift();
   },
   'change-email': () => {
     pendingEmail = '';
@@ -874,6 +902,8 @@ document.addEventListener('click', async (e) => {
   if (!button || button.disabled) return;
   const handler = handlers[button.dataset.action];
   if (!handler) return;
+  // A delayed gift response must never move the screen after someone starts using it.
+  giftRequest = null;
   button.disabled = true;
   try {
     await handler(button.dataset.id);
@@ -1033,13 +1063,13 @@ async function handleForm(form, values) {
       await store.signInWithGiftCode(values.giftCode);
       form.reset();
       render();
-      followDeepLink();
+      await openLanding();
       break;
     case 'verify':
       await store.signIn(pendingEmail, values.code);
       pendingEmail = '';
       render();
-      followDeepLink();
+      await openLanding();
       break;
   }
 }
@@ -1075,7 +1105,7 @@ function refreshDay() {
   const next = todayNY();
   if (lastToday !== next) {
     if (view.date === lastToday) view.automaticDate = true;
-    view.giftFirst = false;
+    leaveGift();
   }
   lastToday = next;
   lastGreeting = greetingNY();
@@ -1086,13 +1116,13 @@ window.setInterval(() => {
   if (!document.hidden && (todayNY() !== lastToday || greetingNY() !== lastGreeting)) refreshDay();
 }, 60000);
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) {
-    if (!sheet.open) view.giftFirst = false;
-    refreshDay();
-  }
+  if (document.hidden) { giftRequest = null; return; }
+  if (!sheet.open) leaveGift();
+  refreshDay();
+  showOpeningGift();
 });
 setRoute();
 await store.init();
 store.subscribe(render);
 render();
-followDeepLink();
+openLanding();

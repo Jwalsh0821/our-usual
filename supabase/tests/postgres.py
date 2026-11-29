@@ -201,6 +201,29 @@ def run():
     assert sql(f"select (set_plan({TODAY}+4,'{other}')).cafe_id", WRITER) == other
     print("PASS cancel/restore/archive, stale plans, saved visits, in-flight nudges and member-only permissions")
 
+    # Only the disposable test database overrides its clock. The deployed RPC
+    # accepts a visit ID and always uses the server's own time.
+    sql("""create or replace function pg_catalog.now() returns timestamptz
+        language sql stable as $$select current_setting('test.gift_clock')::timestamptz$$""")
+    def open_gift(person, visit=ids[0], instant="2026-12-25 05:00:00+00"):
+        return sql(f"set test.gift_clock = '{instant}'; select claim_gift_opening('{visit}')", person)
+    for role in ["anon", "authenticated"]:
+        sql("select * from usual_private.gift_openings", role=role, denied=True)
+        sql("delete from usual_private.gift_openings", role=role, denied=True)
+        sql(f"insert into usual_private.gift_openings values ('{WRITER}')", role=role, denied=True)
+    sql(f"select claim_gift_opening('{ids[0]}')", role="anon", denied=True)
+    assert open_gift(WRITER, instant="2026-12-25 04:59:59+00") == "f"
+    assert open_gift(THIRD) == open_gift(THIRD, uuid4()) == "f"
+    assert open_gift(RUNNER) == open_gift(WRITER, past) == "f"
+    assert sql("select count(*) from usual_private.gift_openings") == "0"
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(open_gift, [WRITER, WRITER])) == ["f", "t"]
+    assert open_gift(WRITER, instant="2026-12-28 14:00:00+00") == "f"
+    sql(f"update visits set featured=false where id='{ids[0]}'; update visits set featured=true where id='{past}'")
+    assert open_gift(WRITER, past) == "f"
+    assert sql("select user_id from usual_private.gift_openings") == WRITER
+    print("PASS New York gift boundary, pinned visit, one recipient opening across devices and sign-ins")
+
 
 if __name__ == "__main__":
     image = os.environ.get("POSTGRES_IMAGE", "postgres:16.14-alpine")

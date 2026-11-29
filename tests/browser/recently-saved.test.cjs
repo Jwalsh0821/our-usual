@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const { after, before, test } = require('node:test');
 const { chromium, devices } = require('playwright');
 
+const base = process.env.OUR_USUAL_DEMO_URL || 'http://localhost:4173/our_usual/';
 const today = '2026-12-15';
 const unplanned = '2026-12-16';
 const planned = '2026-12-17';
@@ -27,7 +28,7 @@ async function openDemo(t, visitDate, plans) {
     body: `export function initialDemo() { return ${JSON.stringify(data)}; }`,
   }));
   await page.clock.setFixedTime(new Date(today + 'T15:00:00Z'));
-  await page.goto('http://localhost:4173/our_usual/?demo=1');
+  await page.goto(base + '?demo=1');
   return page;
 }
 
@@ -48,6 +49,9 @@ async function openAndCloseMemory(page) {
 
 test('recent history stays available on open, planned, and already-saved dates', async t => {
   const page = await openDemo(t, today, [{ id: 'plan', date: planned, cafeId: cafe.id }]);
+  // Start from the returning recipient's Home, after the one-time demo gift.
+  await page.getByRole('button', { name: 'Open morning' }).waitFor();
+  await page.reload();
   await openAndCloseMemory(page);
   await selectDate(page, unplanned);
   await page.getByRole('heading', { name: 'Choose a café' }).waitFor();
