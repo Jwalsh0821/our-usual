@@ -85,6 +85,9 @@ summary:focus-visible {
   outline: 3px solid #a66a24;
   outline-offset: 3px;
 }
+#header button:focus-visible {
+  outline-color: #ffe4ac;
+}
 h1, h2, h3, p, blockquote {
   margin: 0;
 }
@@ -377,7 +380,7 @@ main {
   font-size: 0.65rem;
 }
 .serial {
-  color: #8e7a64;
+  color: #7a674f;
   font-size: 0.61rem;
   white-space: nowrap;
 }
@@ -871,6 +874,12 @@ main {
   color: #635f55;
   font-size: 0.89rem;
 }
+.row-copy > strong, .cafe-tile > strong, .cafe-tile > span:not(.cafe-tile-meta) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
 .cafe-tile > small {
   border-top: 1px solid var(--line);
   padding-top: 10px;
@@ -1048,7 +1057,7 @@ input[type='date'], input[type='time'] {
   text-align: left;
 }
 input::placeholder, textarea::placeholder {
-  color: #86786e;
+  color: #786b61;
 }
 textarea {
   resize: vertical;

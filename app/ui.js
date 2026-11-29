@@ -57,7 +57,7 @@ const main = document.querySelector('#main'),
   sheet = document.querySelector('#sheet'),
   panel = document.querySelector('#sheet-content');
 const pageStatus = document.createElement('div');
-let lastStatus = '', sheetDetail = null, lastSheetMarkup = '';
+let lastStatus = '', sheetDetail = null, lastSheetMarkup = '', lastShell = '';
 function navs() {
   return [['today', 'sun', 'Today'], ['mornings', 'book', 'Our mornings'], ['places', 'pin', 'Places']].map((
     [key, mark, name],
@@ -68,7 +68,11 @@ function navs() {
   ).join('');
 }
 function shell() {
-  const logged = Boolean(state.user), nav = logged ? navs() : '';
+  const logged = Boolean(state.user);
+  const shellKey = [state.mode, logged, view.page].join('/');
+  if (lastShell === shellKey) return;
+  lastShell = shellKey;
+  const nav = logged ? navs() : '';
   const demo = state.mode === 'demo' ? action('settings', '<i></i> Fictional demo', 'demo-indicator') : '';
   document.querySelector('#header').innerHTML =
     `<div class="header-inner"><button class="brand-button" data-action="nav" data-id="today" aria-label="Our Usual home">${brand}</button>${
@@ -197,14 +201,16 @@ function today() {
   const planner = morningPlanner(p, completed, openPlans.filter(other => other.date !== view.date), now);
   const memory = view.giftFirst && featured && featured.id !== completed?.id ? featuredCard(featured) : '';
   const showPrint = !memory && !completed;
-  const recent = state.visits.filter(v => v.id !== completed?.id && !(view.giftFirst && v.id === featured?.id)).slice(0, 2);
+  const recent = (view.giftFirst
+    ? state.visits.filter(v => v.id !== featured?.id && v.id !== completed?.id)
+    : state.visits).slice(0, 2);
   return `<div class="greeting"><div><div class="eyebrow date-line"><span></span>${
     h(dateFormat(now, { weekday: 'long', month: 'long', day: 'numeric' }))
   }</div><h1${christmas ? ' class="christmas-greeting"' : ''}>${lead} <span><em>${h(ending)}.</em> ${greeting === 'Evening' ? icon('moon', 29) : sunburst()}</span></h1></div><span class="locale">${
     icon('pin', 14)
   } West Village, NY</span></div>
   <div class="morning-sections${showPrint ? ' everyday-home' : ''}">${showPrint ? '<div class="neighborhood-print" aria-hidden="true"><img src="./assets/village-cafe.webp" alt=""></div>' : memory}${planner}</div>
-  ${view.automaticDate && recent.length ? `<section class="recent-section"><div class="section-head"><h2>Recently saved</h2>${
+  ${recent.length ? `<section class="recent-section"><div class="section-head"><h2>Recently saved</h2>${
     action('nav', `View all ${icon('right', 15)}`, 'text-link', 'mornings')
   }</div>
   <div class="recent-grid">${recent.map(visitCard).join('')}</div></section>` : ''}`;
@@ -384,7 +390,12 @@ sheet.addEventListener('close', () => {
   sheetDetail = null;
   lastSheetMarkup = '';
   panel.innerHTML = '';
-  if (lastFocus?.isConnected) lastFocus.focus({ preventScroll: true });
+  if (document.activeElement === document.body && lastFocus?.dataset.action) {
+    const opener = lastFocus.isConnected ? lastFocus : [...main.querySelectorAll('[data-action]')]
+      .find(button => button.dataset.action === lastFocus.dataset.action && button.dataset.id === lastFocus.dataset.id);
+    (opener || main).focus({ preventScroll: true });
+  }
+  lastFocus = null;
 });
 sheet.addEventListener('click', (e) => {
   if (e.target === sheet) {
@@ -755,13 +766,11 @@ document.addEventListener('click', async (e) => {
 });
 document.addEventListener('change', (e) => {
   const el = e.target;
-  if (el.id === 'filter-cafe') {
-    view.cafeId = el.value;
+  if (el.id === 'filter-cafe' || el.id === 'filter-month') {
+    if (el.id === 'filter-cafe') view.cafeId = el.value;
+    else view.month = el.value;
     render();
-  }
-  if (el.id === 'filter-month') {
-    view.month = el.value;
-    render();
+    (document.getElementById(el.id) || main).focus({ preventScroll: true });
   }
   if (el.name === 'cafeId' && el.closest('[data-form="visit"]')) {
     const custom = el.value === 'elsewhere', field = document.querySelector('#custom-place');
@@ -854,11 +863,17 @@ async function handleForm(form, values) {
       notify('Morning saved.');
       break;
     }
-    case 'note':
-      await store.saveNote(id, values.note);
+    case 'note': {
+      const note = values.note.trim();
+      if (note === (visit(id)?.notes[state.user.role] || '')) {
+        openVisit(id);
+        break;
+      }
+      await store.saveNote(id, note);
       openVisit(id);
-      notify('Note saved.');
+      notify(note ? 'Note saved.' : 'Note removed.');
       break;
+    }
     case 'date':
       selectMorning(values.date);
       sheet.close();

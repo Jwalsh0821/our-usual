@@ -226,8 +226,8 @@ async function refresh() {
     const data = { user: { id: userId, role: me.role },
       memberNames: Object.fromEntries(members.filter(m => m.name?.trim()).map(m => [m.role, m.name.trim()])),
       cafes: cafes.map(cafeFromRow),
-      plans: plans.map(p => ({ id: p.id, date: p.day, cafeId: p.cafe_id })),
-      visits: visits.map(v => ({ id: v.id, date: v.day, cafeId: v.cafe_id, place: v.place, planId: v.plan_id, featured: v.featured, notes: notesByVisit[v.id] || {} })),
+      plans: plans.map(planFromRow),
+      visits: visits.map(v => visitFromRow(v, notesByVisit[v.id])),
     };
     write('private', data);
     update({ ...data, error: '' });
@@ -290,21 +290,22 @@ async function init() {
 
 async function afterWrite(fn, confirmedChange) {
   const auth = await memberSession();
-  const record = await fn(auth.access);
+  const result = await fn(auth.access);
+  const record = Array.isArray(result) ? result[0] : result;
   if (read('auth')?.userId === auth.userId && state.mode === 'live') {
     if (confirmedChange && state.user?.id === auth.userId) {
       // The write succeeded even if the next list request loses its connection.
       const cached = read('private');
       if (cached?.user?.id === auth.userId) {
         ++syncVersion;
-        const change = confirmedChange(cached);
-        write('private', { ...cached, ...change });
-        update(change);
+        const data = order({ ...cached, ...confirmedChange(cached, record) });
+        write('private', data);
+        update(data);
       }
     }
     await refresh().catch(() => {});
   }
-  return (Array.isArray(record) ? record[0] : record)?.id;
+  return record?.id;
 }
 async function rpc(method, body, token) {
   try {
@@ -335,6 +336,19 @@ export function cafeSearchUrl(name) {
 function cafeFromRow(row) {
   return { id: row.id, name: row.name, mapsUrl: row.maps_url, detail: row.detail,
     hours: row.hours, usual: row.is_usual, archived: Boolean(row.is_archived) };
+}
+
+function planFromRow(row) {
+  return { id: row.id, date: row.day, cafeId: row.cafe_id };
+}
+
+function visitFromRow(row, notes = {}) {
+  return { id: row.id, date: row.day, cafeId: row.cafe_id, place: row.place,
+    planId: row.plan_id, featured: row.featured, notes };
+}
+
+function replaceRecord(records, record) {
+  return [...records.filter(item => item.id !== record.id), record];
 }
 
 function validateCafe(value) {
@@ -386,11 +400,14 @@ async function saveCafe(input) {
     });
     if (draftId && !result?.length) {
       const [row] = await request(path + '?id=eq.' + encodeURIComponent(draftId), { token });
-      return { id: recoverDraft(row && cafeFromRow(row)) };
+      recoverDraft(row && cafeFromRow(row));
+      return row;
     }
     if (!result?.length) throw Error('This café could not be saved.');
     return result;
-  });
+  }, (cached, row) => ({
+    cafes: replaceRecord(cached.cafes, cafeFromRow(row)).sort((a, b) => a.name.localeCompare(b.name)),
+  }));
 }
 
 async function setCafeArchived(id, archived) {
@@ -423,7 +440,8 @@ async function setPlan({ date, cafeId, id }) {
     Object.assign(plan, { date, cafeId });
     return plan.id;
   });
-  return afterWrite(token => rpc('set_plan', { p_day: date, p_cafe_id: cafeId, p_id: id || null }, token));
+  return afterWrite(token => rpc('set_plan', { p_day: date, p_cafe_id: cafeId, p_id: id || null }, token),
+    (cached, row) => ({ plans: replaceRecord(cached.plans, planFromRow(row)) }));
 }
 
 async function cancelPlan({ id, date, cafeId }) {
@@ -471,7 +489,13 @@ async function saveVisit({ id, planId, date, cafeId, place, note, featured }) {
     return visit.id;
   });
   return afterWrite(token => rpc('save_visit', { p_day: date, p_cafe_id: cafeId || null, p_place: title,
-    p_plan_id: planId || null, p_id: id || null, p_featured: featured ?? null, p_note: note ?? null }, token));
+    p_plan_id: planId || null, p_id: id || null, p_featured: featured ?? null, p_note: note ?? null }, token), (cached, row) => {
+      const previous = cached.visits.find(v => v.id === row.id);
+      const saved = visitFromRow(row, { ...previous?.notes });
+      applyNote(saved, role, note);
+      if (saved.featured) cached.visits.forEach(v => { v.featured = false; });
+      return { visits: replaceRecord(cached.visits, saved) };
+    });
 }
 async function saveNote(visitId, body) {
   requireMember();
@@ -482,7 +506,11 @@ async function saveNote(visitId, body) {
     applyNote(visit, role, body);
     return visit.id;
   });
-  await afterWrite(token => rpc('save_note', { p_visit_id: visitId, p_body: body }, token));
+  await afterWrite(token => rpc('save_note', { p_visit_id: visitId, p_body: body }, token), cached => {
+    const visit = cached.visits.find(v => v.id === visitId);
+    if (visit) applyNote(visit, role, body ?? '');
+    return { visits: cached.visits };
+  });
   return visitId;
 }
 
