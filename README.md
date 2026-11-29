@@ -38,6 +38,7 @@ npx --yes supabase@2 db push
 
 - If you have the prepared `private/first-cafe.sql` on your Mac, paste its contents into the private Supabase **SQL Editor** and click **Run**. This adds the first café to **Our usual** and pins the visit with its recorded date. The file stays on your Mac and is excluded from Git and the deployed website.
 - Sign in at the ordinary Pages URL with your own gift code. Open the saved memory in **Our mornings** and choose **Add a note** if you want to write something for her. If you're setting up a fresh copy without a private seed, use **Places → Add a place**, then **Our mornings → Save a morning**, pick the actual date and place, and check **Feature on the gift screen**.
+- If you have a picture from that morning, open the saved memory and tap **Add a photo → Choose a photo → Save photo**. Both of you can add pictures over time and remove ones you added. Pictures open inside the memory.
 - Add another café before giving the gift under **Places → Add a place**. The name is enough. Under **Café details** you can add opening times, a specific Apple Maps link, or mark a favorite. When a place has no listing link, the app searches Apple Maps by name in the West Village. You can also add a café while planning under **Somewhere new**. A future plan becomes a visit when one of you saves the morning.
 - To change a test entry, open **Places**, tap the café, and select **Edit place** or **Remove café**. Removed cafés can be restored under **Removed places**. Their saved mornings and existing plans stay available. On **Today**, use **Change plan** to pick a different café or date, or **Cancel plan** to clear that morning.
 
@@ -57,11 +58,11 @@ node --test tests/*.test.mjs supabase/tests/nudge.test.mjs
 python3 supabase/tests/postgres.py
 ```
 
-To check that **Recently saved** stays available while changing dates, keep the local preview running. With Google Chrome installed, run this iPhone-sized browser test from a second terminal.
+To check date changes and shared photos, keep the local preview running. With Google Chrome installed, run the iPhone-sized browser tests from a second terminal.
 
 ```sh
 npm install --no-save --package-lock=false playwright@1.62.1
-node --test tests/browser/recently-saved.test.cjs
+node --test tests/browser/*.test.cjs
 ```
 
 The database checks need Docker. The Pages packager copies the static app into an empty output folder. Its production command, `python3 scripts/pages.py build --require-live`, reads the two GitHub variables and accepts an optional `VAPID_PUBLIC_KEY`. For a local demo build, use `python3 scripts/pages.py build`. The database stores New York calendar dates. Sign-out clears the device's private history cache.

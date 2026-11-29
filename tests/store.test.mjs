@@ -169,7 +169,7 @@ test('private names refresh from membership, and each account sends either nudge
     plans: [{ id: 'current', day: todayNY(), cafe_id: 'example' }],
     cafes: [{ id: 'example', name: 'Sample café' }],
     visits: [{ id: 'past', day: '2000-01-04', place: 'Village walk' }],
-    notes: [{ visit_id: 'past', user_id: 'runner-id', body: 'Sample note' }],
+    notes: [{ visit_id: 'past', user_id: 'runner-id', body: 'Sample note' }], visit_photos: [],
   };
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const { pathname, searchParams } = new URL(url);
@@ -436,4 +436,88 @@ test('acknowledged café, plan, visit and note saves survive a dropped list refr
   const { store: reopened } = await import('../app/store.js?confirmed-writes-offline');
   await reopened.init();
   assert.deepEqual(reopened.state.visits, live.state.visits);
+});
+
+test('both members can add a private photo, retry one upload, and remove only their own', async t => {
+  const { config } = await import('../app/config.js');
+  const original = { ...config }, online = navigator.onLine;
+  t.after(() => { Object.assign(config, original); navigator.onLine = online; });
+  Object.assign(config, { supabaseUrl: 'https://photos.example.test', supabaseKey: 'public-test' });
+  const key = 'our-usual:' + new URL('../', import.meta.url).pathname + ':' + config.supabaseUrl + ':';
+  const member = role => {
+    const uid = 'person-' + role;
+    localStorage.setItem(key + 'auth', JSON.stringify({ userId: uid, access: uid, expires: Date.now() / 1000 + 3600 }));
+    return uid;
+  };
+  const writer = member('writer'), visitId = crypto.randomUUID();
+  const runner = 'person-runner';
+  const serverPhotos = new Map(), downloaded = [];
+  let loseAcknowledgment = true;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const { pathname, searchParams } = new URL(url);
+    const userId = options.headers.Authorization?.slice('Bearer '.length);
+    if (pathname.startsWith('/storage/')) {
+      assert.equal(options.cache, 'no-store');
+      assert.ok([writer, runner].includes(userId));
+      const path = pathname.split('morning-photos/')[1];
+      if (options.method === 'POST') {
+        assert.equal(options.headers['Content-Type'], 'image/jpeg');
+        assert.equal(options.headers['x-upsert'], 'false');
+        assert.ok(path.startsWith(visitId + '/' + userId + '/'));
+        if (serverPhotos.has(path)) return Response.json({ error: 'Duplicate' }, { status: 400 });
+        serverPhotos.set(path, { blob: options.body, row: {
+          id: path.split('/').pop().slice(0, -4), visit_id: visitId, user_id: userId, created_at: new Date().toISOString(),
+        } });
+        if (loseAcknowledgment) { loseAcknowledgment = false; throw Error('lost response'); }
+        return Response.json({ Key: path });
+      }
+      if (options.method === 'DELETE') {
+        const [name] = JSON.parse(options.body).prefixes;
+        assert.equal(serverPhotos.get(name).row.user_id, userId);
+        serverPhotos.delete(name);
+        return Response.json([{ name }]);
+      }
+      assert.ok(pathname.includes('/authenticated/'));
+      downloaded.push([userId, path]);
+      return new Response(serverPhotos.get(path).blob);
+    }
+    if (pathname.endsWith('/approved_members')) return Response.json([
+      { user_id: writer, role: 'writer' }, { user_id: runner, role: 'runner' },
+    ]);
+    if (pathname.endsWith('/visits')) return Response.json([{ id: visitId, day: '2000-01-04', place: 'Fictional café' }]);
+    if (pathname.endsWith('/visit_photos')) {
+      let items = [...serverPhotos.values()].map(p => p.row);
+      for (const field of ['visit_id', 'user_id', 'id']) {
+        const filter = searchParams.get(field);
+        if (filter) items = items.filter(row => row[field] === filter.slice(3));
+      }
+      return Response.json(items);
+    }
+    return Response.json([]);
+  });
+  navigator.onLine = true;
+  const { store: live } = await import('../app/store.js?photos');
+  await live.init();
+  const id = crypto.randomUUID();
+  const bytes = new Blob(['fictional JPEG fixture'], { type: 'image/jpeg' });
+  await assert.rejects(live.addPhoto(visitId, new Blob(['svg'], { type: 'image/svg+xml' })), /JPEG/);
+  await assert.rejects(live.addPhoto(visitId, bytes, id), /reach/);
+  await live.addPhoto(visitId, bytes, id);
+  assert.equal(live.state.visits[0].photos.length, 1);
+  assert.equal(live.state.visits[0].photos[0].userId, writer);
+  member('runner');
+  await assert.rejects(live.loadPhoto(visitId, id), /sign-in changed/);
+  await live.refresh();
+  assert.equal(await (await live.loadPhoto(visitId, id)).text(), await bytes.text());
+  assert.equal(downloaded[0][0], runner);
+  await assert.rejects(live.removePhoto(visitId, id), /person who added/);
+  const ownId = await live.addPhoto(visitId, bytes);
+  assert.deepEqual(live.state.visits[0].photos.map(p => p.id), [id, ownId]);
+  navigator.onLine = false;
+  await assert.rejects(live.removePhoto(visitId, ownId), /Connect/);
+  navigator.onLine = true;
+  await live.removePhoto(visitId, ownId);
+  assert.deepEqual(live.state.visits[0].photos.map(p => p.id), [id]);
+  assert.equal(serverPhotos.size, 1);
+  assert.ok(!localStorage.getItem(key + 'private').includes('fixture'));
 });

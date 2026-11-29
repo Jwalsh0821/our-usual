@@ -37,14 +37,25 @@ def sql(query, user=None, role=None, denied=False, expected_error=None):
 
 
 def run():
-    # Stock Postgres supplies the real RLS and transaction engine. Only Auth's
-    # users and request claims are simulated; the deployed migrations are exact.
+    # Stock Postgres supplies the real RLS and transaction engine. Data-service
+    # tables and request claims are fixtures; the app migrations are exact.
     sql("""create schema auth;
         create role anon; create role authenticated; create role service_role bypassrls;
         create table auth.users(id uuid primary key, email text, email_confirmed_at timestamptz);
         create function auth.uid() returns uuid language sql stable as
           $$select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid$$;
         grant usage on schema auth to authenticated;
+        create schema storage;
+        create table storage.buckets (
+          id text primary key, name text, public boolean, file_size_limit bigint, allowed_mime_types text[]
+        );
+        create table storage.objects (
+          bucket_id text references storage.buckets, name text, created_at timestamptz default now(),
+          primary key(bucket_id, name)
+        );
+        alter table storage.objects enable row level security;
+        grant usage on schema storage to anon, authenticated;
+        grant select, insert, update, delete on storage.objects to anon, authenticated;
     """)
     for migration in sorted((ROOT / "migrations").glob("*.sql")):
         sql(migration.read_text())
@@ -125,6 +136,35 @@ def run():
     sql(f"select set_plan({TODAY},'{cafe}')", RUNNER, expected_error="already in the book")
     sql(claim(WRITER), role="service_role", expected_error="active morning")
     print("PASS simultaneous visit saves create one entry and preserve both notes; date/place correction works")
+
+    bucket = "'morning-photos'"
+    assert sql(f"select public, file_size_limit, allowed_mime_types from storage.buckets where id={bucket}") == "f|2097152|{image/jpeg}"
+    photo = str(uuid4())
+    first = f"{ids[0]}/{WRITER}/{photo}.jpg"
+    second = f"{ids[0]}/{RUNNER}/{uuid4()}.jpg"
+    def add_photo(key):
+        return f"insert into storage.objects (bucket_id, name) values ({bucket}, '{key}')"
+    sql(add_photo(first), WRITER)
+    sql(add_photo(second), RUNNER)
+    for user in [WRITER, RUNNER]:
+        assert sql("select count(*) from visit_photos", user) == "2"
+        assert sql(f"select visit_id,user_id from visit_photos where id='{photo}'", user) == f"{ids[0]}|{WRITER}"
+    for key in [f"{uuid4()}/{RUNNER}/{uuid4()}.jpg", f"{ids[0]}/{WRITER}/{uuid4()}.jpg",
+                f"{ids[0]}/{RUNNER}/name.jpg", f"{ids[0]}/{RUNNER}/{uuid4()}.html",
+                f"{ids[0]}/{RUNNER}/extra/{uuid4()}.jpg"]:
+        sql(add_photo(key), RUNNER, denied=True)
+    for user, role in [(THIRD, "authenticated"), (None, "anon")]:
+        assert sql(f"select count(*) from storage.objects where bucket_id={bucket}", user, role) == "0"
+        sql(add_photo(f"{ids[0]}/{THIRD}/{uuid4()}.jpg"), user, role, denied=True)
+        assert sql(f"delete from storage.objects where name='{first}' returning name", user, role) == ""
+    assert sql("select count(*) from visit_photos", THIRD) == "0"
+    sql("select * from visit_photos", role="anon", denied=True)
+    assert sql(f"delete from storage.objects where name='{first}' returning name", RUNNER) == ""
+    assert sql(f"update storage.objects set name='new' where name='{first}' returning name", WRITER) == ""
+    assert sql(f"delete from storage.objects where name='{first}' returning name", WRITER) == first
+    assert sql("select count(*) from visit_photos", RUNNER) == "1"
+    assert sql("select count(*) from notes", WRITER) == "2"
+    print("PASS photo index and objects are shared only by members; upload path, ownership and deletion enforced")
 
     # The two cleanup controls only change the intended plan or café.
     cancel = lambda pid, day, place: f"select cancel_plan('{pid}',{day},'{place}')"

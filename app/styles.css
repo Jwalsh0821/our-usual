@@ -977,6 +977,68 @@ dialog .info-line {
   width: 51px;
   margin: 0 auto;
 }
+.memory-photo {
+  margin: 0 0 15px;
+}
+.photo-frame, .photo-preview {
+  background: #f3ecde;
+  border: 1px solid #d6c7b4;
+  border-radius: 5px;
+}
+.photo-frame {
+  display: grid;
+  min-height: 90px;
+  place-items: center;
+  padding: 5px;
+}
+.photo-frame img, .photo-preview {
+  display: block;
+  width: 100%;
+  max-height: min(44dvh, 360px);
+  object-fit: contain;
+}
+.photo-frame img[hidden], .photo-preview[hidden] {
+  display: none;
+}
+.photo-preview {
+  margin: 0 0 16px;
+  padding: 5px;
+}
+.photo-frame p {
+  margin: 12px;
+  text-align: center;
+}
+.photo-frame .text-link {
+  display: block;
+  margin: auto;
+}
+.memory-photo figcaption, .photo-pages {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.memory-photo figcaption {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.memory-photo figcaption > .text-link {
+  margin-left: auto;
+  font-size: .79rem;
+}
+.photo-pages {
+  color: var(--muted);
+  font-size: .8rem;
+}
+.photo-turn {
+  min-height: 44px;
+  width: 44px;
+}
+.photo-turn:disabled {
+  opacity: .35;
+}
+.photo-preparing:empty {
+  display: none;
+}
 dialog .info-line + .text-link {
   margin-top: -13px;
 }
