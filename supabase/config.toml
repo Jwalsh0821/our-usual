@@ -1,0 +1,5 @@
+project_id = "our-usual"
+
+[functions.nudge]
+# The handler verifies the bearer token with Auth before using a service key.
+verify_jwt = false
