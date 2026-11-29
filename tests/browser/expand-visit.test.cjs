@@ -76,6 +76,18 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }
     await toggle.tap();
     await full();
 
+    // Back restores the morning, including how it was opened and which control led here.
+    for (const label of ['Edit your note', 'Add photos', 'Edit morning']) {
+      await button(label).click();
+      if (label === 'Edit your note') await sheet.locator('textarea').fill('An unsaved fictional note.');
+      const back = button('Back to morning');
+      assert.ok((await back.boundingBox()).width >= 44);
+      if (label === 'Add photos') await page.keyboard.press('Escape');
+      else { await back.focus(); await page.keyboard.press('Enter'); }
+      await full();
+      assert.ok(await button(label).evaluate(el => el === document.activeElement));
+    }
+
     const image = Buffer.from(await page.evaluate(() => {
       const canvas = document.createElement('canvas');
       canvas.width = 65;
@@ -83,9 +95,9 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }
       return canvas.toDataURL().split(',')[1];
     }), 'base64');
     for (let i = 0; i < 2; i++) {
-      await button('Add a photo').click();
+      await button('Add photos').click();
       assert.equal(await toggle.count(), 0);
-      await sheet.getByLabel('Choose a photo').setInputFiles({ name: 'fixture.png', mimeType: 'image/png', buffer: image });
+      await sheet.getByLabel('Choose photos').setInputFiles({ name: 'fixture.png', mimeType: 'image/png', buffer: image });
       await button('Save photo').click();
       await sheet.locator('.memory-photo img').waitFor();
       await full();
