@@ -60,6 +60,32 @@ test('a café name produces an Apple Maps search; explicit listing links are val
   await assert.rejects(store.saveCafe({ name, mapsUrl: 'https://example.org/cafe' }), /Apple Maps link/);
 });
 
+test('a test café can be archived and restored; only the intended unsaved plan can be canceled', async () => {
+  const draft = { name: 'Fictional café for undo', draftId: crypto.randomUUID() };
+  const id = await store.saveCafe(draft);
+  assert.equal(await store.saveCafe(draft), id);
+  assert.equal(store.state.cafes.filter(c => c.id === id).length, 1);
+  await assert.rejects(store.saveCafe({ ...draft, name: 'Different name' }), /already added/);
+  const originalDay = '2099-07-10', movedDay = '2099-07-11';
+  const planId = await store.setPlan({ date: originalDay, cafeId: id });
+  const past = await store.saveVisit({ date: '1998-03-05', cafeId: id, note: 'Fictional note' });
+  await store.setCafeArchived(id, true);
+  await store.setCafeArchived(id, true);
+  assert.equal(store.state.cafes.find(c => c.id === id).archived, true);
+  assert.equal(store.state.visits.find(v => v.id === past).cafeId, id);
+  assert.equal(store.state.visits.find(v => v.id === past).notes.writer, 'Fictional note');
+  await assert.rejects(store.setPlan({ date: movedDay, cafeId: id }), /archived/);
+  await store.setPlan({ id: planId, date: movedDay, cafeId: id });
+  await assert.rejects(store.cancelPlan({ id: planId, date: originalDay, cafeId: id }), /plan has changed/);
+  const plan = store.state.plans.find(p => p.id === planId);
+  await store.cancelPlan(plan);
+  await store.cancelPlan(plan);
+  assert.ok(!store.state.plans.some(p => p.id === planId));
+  assert.equal(store.state.visits.find(v => v.id === past).cafeId, id);
+  await store.setCafeArchived(id, false);
+  assert.ok(await store.setPlan({ date: movedDay, cafeId: id }));
+});
+
 test('planning, saving once, correcting a visit, and keeping separate notes', async () => {
   const date = todayNY();
   const before = store.state.visits.length;
@@ -293,4 +319,80 @@ test('a shared date collision explains how to change the existing plan or visit'
   await assert.rejects(live.setPlan({ id: 'existing-plan', date, cafeId: 'a' }), /already a plan for this date/);
   await assert.rejects(live.saveVisit({ id: 'existing-visit', date, cafeId: 'a' }), /already saved.*Our mornings/);
   assert.deepEqual(calls, ['/rest/v1/rpc/set_plan', '/rest/v1/rpc/save_visit']);
+});
+
+test('a retried café draft recovers the original insert after a lost response', async t => {
+  const { config } = await import('../app/config.js');
+  const original = { ...config }, online = navigator.onLine;
+  t.after(() => { Object.assign(config, original); navigator.onLine = online; });
+  Object.assign(config, { supabaseUrl: 'https://draft.example.test', supabaseKey: 'test-key' });
+  const key = 'our-usual:' + new URL('../', import.meta.url).pathname + ':' + config.supabaseUrl + ':';
+  const user = { id: 'member', role: 'writer' };
+  localStorage.setItem(key + 'auth', JSON.stringify({ userId: user.id, access: 'test', expires: Date.now() / 1000 + 3600 }));
+  localStorage.setItem(key + 'private', JSON.stringify({ user, cafes: [], plans: [], visits: [] }));
+  navigator.onLine = false;
+  const { store: live } = await import('../app/store.js?draft-recovery');
+  await live.init();
+  navigator.onLine = true;
+  const draft = { draftId: crypto.randomUUID(), name: 'Fictional branch', hours: { sun: '09:00', tue: '08:00' } };
+  let inserted;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const { pathname } = new URL(url);
+    if (pathname.endsWith('/cafes') && options.method === 'POST') {
+      const body = JSON.parse(options.body);
+      assert.match(options.headers.Prefer, /resolution=ignore-duplicates/);
+      assert.equal(body.id, draft.draftId);
+      if (!inserted) {
+        inserted = { ...body, is_archived: false };
+        throw Error('connection lost after commit');
+      }
+      return Response.json([]);
+    }
+    if (pathname.endsWith('/cafes')) return Response.json([inserted]);
+    if (pathname.endsWith('/approved_members')) return Response.json([{ user_id: user.id, role: user.role, name: 'Sample' }]);
+    return Response.json([]);
+  });
+  await assert.rejects(live.saveCafe(draft));
+  assert.equal(await live.saveCafe(draft), draft.draftId);
+  assert.equal(live.state.cafes.length, 1);
+  await assert.rejects(live.saveCafe({ ...draft, name: 'Someone else’s edit' }), /already added/);
+  assert.equal(inserted.name, draft.name);
+});
+
+test('confirmed cleanup survives a failed refresh and offline reopening', async t => {
+  const { config } = await import('../app/config.js');
+  const original = { ...config }, online = navigator.onLine;
+  t.after(() => { Object.assign(config, original); navigator.onLine = online; });
+  Object.assign(config, { supabaseUrl: 'https://cleanup.example.test', supabaseKey: 'test-key' });
+  const key = 'our-usual:' + new URL('../', import.meta.url).pathname + ':' + config.supabaseUrl + ':';
+  const user = { id: 'sample', role: 'writer' };
+  const plan = { id: 'plan', date: todayNY(), cafeId: 'cafe' };
+  localStorage.setItem(key + 'auth', JSON.stringify({ userId: user.id, access: 'test', expires: Date.now() / 1000 + 3600 }));
+  localStorage.setItem(key + 'private', JSON.stringify({ user, cafes: [{ id: 'cafe' }], plans: [plan], visits: [] }));
+  navigator.onLine = false;
+  const { store: live } = await import('../app/store.js?cleanup');
+  await live.init();
+  navigator.onLine = true;
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const { pathname } = new URL(url);
+    if (pathname.startsWith('/rest/v1/rpc/')) {
+      calls.push([pathname.split('/').pop(), JSON.parse(options.body)]);
+      return new Response(null, { status: 204 });
+    }
+    throw Error('connection dropped');
+  });
+  await live.cancelPlan(plan);
+  await live.setCafeArchived(plan.cafeId, true);
+  assert.deepEqual(calls, [
+    ['cancel_plan', { p_id: plan.id, p_day: plan.date, p_cafe_id: plan.cafeId }],
+    ['set_cafe_archived', { p_id: plan.cafeId, p_archived: true }],
+  ]);
+  assert.deepEqual(live.state.plans, []);
+  assert.equal(live.state.cafes[0].archived, true);
+  navigator.onLine = false;
+  const { store: reopened } = await import('../app/store.js?cleanup-reopened');
+  await reopened.init();
+  assert.deepEqual(reopened.state.plans, []);
+  assert.equal(reopened.state.cafes[0].archived, true);
 });

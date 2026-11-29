@@ -126,6 +126,41 @@ def run():
     sql(claim(WRITER), role="service_role", expected_error="active morning")
     print("PASS simultaneous visit saves create one entry and preserve both notes; date/place correction works")
 
+    # The two cleanup controls only change the intended plan or café.
+    cancel = lambda pid, day, place: f"select cancel_plan('{pid}',{day},'{place}')"
+    archive = lambda place, value: f"select set_cafe_archived('{place}',{value})"
+    sql(cancel(plan, TODAY, other), RUNNER, expected_error="already been saved")
+    sql(cancel(plan, TODAY, other), THIRD, denied=True)
+    sql(cancel(plan, TODAY, other), role="anon", denied=True)
+    sql(archive(other, "true"), THIRD, denied=True)
+    sql(archive(other, "true"), role="anon", denied=True)
+    sql(f"update cafes set is_archived = true where id='{other}'", WRITER, denied=True)
+    past = sql(f"select (save_visit({TODAY}-2,'{other}',p_note=>'Sample note')).id", WRITER)
+    later = sql(f"select (set_plan({TODAY}+2,'{other}')).id", RUNNER)
+    sql(archive(other, "true"), RUNNER)
+    sql(archive(other, "true"), WRITER)
+    assert sql(f"select is_archived from cafes where id='{other}'", WRITER) == "t"
+    assert sql(f"select cafe_id from plans where id='{later}'", RUNNER) == other
+    sql(f"select set_plan({TODAY}+3,'{other}')", WRITER, expected_error="archived")
+    assert sql(f"select (set_plan({TODAY}+4,'{other}','{later}')).id", WRITER) == later
+    sql(cancel(later, f"{TODAY}+2", other), RUNNER, expected_error="plan has changed")
+    sql(cancel(later, f"{TODAY}+4", cafe), WRITER, expected_error="plan has changed")
+    sql(f"""insert into usual_private.nudge_attempts(plan_id,sender,kind,status)
+      values ('{later}','{RUNNER}','heading','pending')""")
+    sql(cancel(later, f"{TODAY}+4", other), WRITER, expected_error="nudge is being sent")
+    sql(f"update usual_private.nudge_attempts set status='accepted' where plan_id='{later}'")
+    sql(cancel(later, f"{TODAY}+4", other), WRITER)
+    sql(cancel(later, f"{TODAY}+4", other), RUNNER)
+    assert sql(f"select count(*) from plans where id='{later}'", RUNNER) == "0"
+    assert sql(f"select cafe_id from visits where id='{past}'", WRITER) == other
+    assert sql(f"select body from notes where visit_id='{past}'", WRITER) == "Sample note"
+    assert sql("select count(*) from visits", WRITER) == "2"
+    assert sql("select count(*) from notes", WRITER) == "3"
+    assert sql(f"select count(*) from plans where id='{plan}'", RUNNER) == "1"
+    sql(archive(other, "false"), WRITER)
+    assert sql(f"select (set_plan({TODAY}+4,'{other}')).cafe_id", WRITER) == other
+    print("PASS cancel/restore/archive, stale plans, saved visits, in-flight nudges and member-only permissions")
+
 
 if __name__ == "__main__":
     image = os.environ.get("POSTGRES_IMAGE", "postgres:16.14-alpine")

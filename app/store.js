@@ -212,7 +212,7 @@ async function refresh() {
     if (!current()) return;
     if (!me) throw new ApiError('This account hasn’t been invited to these mornings.', 403);
     const [cafes, plans, visits, notes] = await Promise.all([
-      rows('cafes', 'id,name,maps_url,detail,hours,is_usual', token, 'name.asc,id.asc'),
+      rows('cafes', 'id,name,maps_url,detail,hours,is_usual,is_archived', token, 'name.asc,id.asc'),
       rows('plans', 'id,day,cafe_id', token, 'day.asc'),
       rows('visits', 'id,day,cafe_id,place,plan_id,featured', token, 'day.desc'),
       rows('notes', 'visit_id,user_id,body', token, 'visit_id.asc,user_id.asc'),
@@ -225,7 +225,7 @@ async function refresh() {
     }
     const data = { user: { id: userId, role: me.role },
       memberNames: Object.fromEntries(members.filter(m => m.name?.trim()).map(m => [m.role, m.name.trim()])),
-      cafes: cafes.map(c => ({ id: c.id, name: c.name, mapsUrl: c.maps_url, detail: c.detail, hours: c.hours, usual: c.is_usual })),
+      cafes: cafes.map(cafeFromRow),
       plans: plans.map(p => ({ id: p.id, date: p.day, cafeId: p.cafe_id })),
       visits: visits.map(v => ({ id: v.id, date: v.day, cafeId: v.cafe_id, place: v.place, planId: v.plan_id, featured: v.featured, notes: notesByVisit[v.id] || {} })),
     };
@@ -288,10 +288,22 @@ async function init() {
   }
 }
 
-async function afterWrite(fn) {
+async function afterWrite(fn, confirmedChange) {
   const auth = await memberSession();
   const record = await fn(auth.access);
-  if (read('auth')?.userId === auth.userId && state.mode === 'live') await refresh().catch(() => {});
+  if (read('auth')?.userId === auth.userId && state.mode === 'live') {
+    if (confirmedChange && state.user?.id === auth.userId) {
+      // The write succeeded even if the next list request loses its connection.
+      const cached = read('private');
+      if (cached?.user?.id === auth.userId) {
+        ++syncVersion;
+        const change = confirmedChange(cached);
+        write('private', { ...cached, ...change });
+        update(change);
+      }
+    }
+    await refresh().catch(() => {});
+  }
   return (Array.isArray(record) ? record[0] : record)?.id;
 }
 async function rpc(method, body, token) {
@@ -304,6 +316,12 @@ async function rpc(method, body, token) {
     if (error.code === '23505' && method === 'save_visit') {
       throw Error('A morning is already saved for this date or plan. Open it in Our mornings.');
     }
+    if (error.code === '23503' && method === 'save_visit' && body.p_plan_id) {
+      throw Error('This plan is no longer available. You can still save a morning in Our mornings.');
+    }
+    if (error.code === 'P0002' && method === 'set_plan' && body.p_id) {
+      throw Error('This plan is no longer available. Choose a café to plan again.');
+    }
     throw error;
   }
 }
@@ -312,6 +330,11 @@ export function cafeSearchUrl(name) {
   const url = new URL('https://maps.apple.com/');
   url.searchParams.set('q', name + ', West Village, New York');
   return url.href;
+}
+
+function cafeFromRow(row) {
+  return { id: row.id, name: row.name, mapsUrl: row.maps_url, detail: row.detail,
+    hours: row.hours, usual: row.is_usual, archived: Boolean(row.is_archived) };
 }
 
 function validateCafe(value) {
@@ -335,21 +358,52 @@ function validateCafe(value) {
 async function saveCafe(input) {
   requireMember();
   const value = validateCafe(input);
+  const draftId = input.id ? null : input.draftId;
+  function recoverDraft(cafe) {
+    if (!cafe || cafe.archived || cafe.name !== value.name || cafe.mapsUrl !== value.mapsUrl
+        || cafe.detail !== value.detail || cafe.usual !== value.usual
+        || !weekdayKeys.every(day => cafe.hours?.[day] === value.hours[day])) {
+      throw Error('This café was already added. Open it in Places to check its details.');
+    }
+    return cafe.id;
+  }
   if (state.mode === 'demo') return writeDemo(data => {
+    const previous = draftId && data.cafes.find(c => c.id === draftId);
+    if (previous) return recoverDraft(previous);
     let cafe = input.id && data.cafes.find(c => c.id === input.id);
     if (input.id && !cafe) throw Error('This café could not be found.');
-    if (!cafe) { cafe = { id: crypto.randomUUID() }; data.cafes.push(cafe); }
+    if (!cafe) { cafe = { id: draftId || crypto.randomUUID() }; data.cafes.push(cafe); }
     Object.assign(cafe, value);
     return cafe.id;
   });
   return afterWrite(async token => {
-    const result = await request('/rest/v1/cafes' + (input.id ? '?id=eq.' + encodeURIComponent(input.id) : ''), {
-      token, method: input.id ? 'PATCH' : 'POST', headers: { Prefer: 'return=representation' },
-      body: { name: value.name, maps_url: value.mapsUrl, detail: value.detail, hours: value.hours, is_usual: value.usual },
+    const path = '/rest/v1/cafes';
+    const result = await request(path + (input.id ? '?id=eq.' + encodeURIComponent(input.id) : ''), {
+      token, method: input.id ? 'PATCH' : 'POST',
+      headers: { Prefer: draftId ? 'resolution=ignore-duplicates,return=representation' : 'return=representation' },
+      body: { ...(draftId ? { id: draftId } : {}), name: value.name, maps_url: value.mapsUrl,
+        detail: value.detail, hours: value.hours, is_usual: value.usual },
     });
+    if (draftId && !result?.length) {
+      const [row] = await request(path + '?id=eq.' + encodeURIComponent(draftId), { token });
+      return { id: recoverDraft(row && cafeFromRow(row)) };
+    }
     if (!result?.length) throw Error('This café could not be saved.');
     return result;
   });
+}
+
+async function setCafeArchived(id, archived) {
+  requireMember();
+  if (typeof archived !== 'boolean') throw Error('Choose whether to archive this café.');
+  if (state.mode === 'demo') return writeDemo(data => {
+    const cafe = data.cafes.find(c => c.id === id);
+    if (!cafe) throw Error('This café could not be found.');
+    cafe.archived = archived;
+  });
+  await afterWrite(token => rpc('set_cafe_archived', { p_id: id, p_archived: archived }, token), cached => ({
+    cafes: cached.cafes.map(c => c.id === id ? { ...c, archived } : c),
+  }));
 }
 
 async function setPlan({ date, cafeId, id }) {
@@ -362,11 +416,30 @@ async function setPlan({ date, cafeId, id }) {
     if (id && !plan) throw Error('This plan could not be found.');
     if (sameDay && sameDay !== plan) throw Error('There is already a plan for this date.');
     if (data.visits.some(v => v.date === date || (plan && v.planId === plan.id))) throw Error('This morning is saved. Edit it in Our mornings.');
+    if (plan?.cafeId !== cafeId && data.cafes.find(c => c.id === cafeId)?.archived) {
+      throw Error('This café has been archived. Pick another café or restore it in Places.');
+    }
     if (!plan) { plan = { id: crypto.randomUUID() }; data.plans.push(plan); }
     Object.assign(plan, { date, cafeId });
     return plan.id;
   });
   return afterWrite(token => rpc('set_plan', { p_day: date, p_cafe_id: cafeId, p_id: id || null }, token));
+}
+
+async function cancelPlan({ id, date, cafeId }) {
+  requireMember();
+  if (state.mode === 'demo') return writeDemo(data => {
+    const plan = data.plans.find(p => p.id === id);
+    if (!plan) return;
+    if (plan.date !== date || plan.cafeId !== cafeId) throw Error('The plan has changed. Reopen it before canceling.');
+    if (data.visits.some(v => v.planId === id || v.date === date)) {
+      throw Error('This morning has already been saved. Open it in Our mornings.');
+    }
+    data.plans = data.plans.filter(p => p.id !== id);
+  });
+  await afterWrite(token => rpc('cancel_plan', { p_id: id, p_day: date, p_cafe_id: cafeId }, token), cached => ({
+    plans: cached.plans.filter(p => p.id !== id),
+  }));
 }
 
 function applyNote(visit, role, text) {
@@ -580,7 +653,7 @@ async function nudge(planId, kind) {
 
 export const store = {
   state, configured, emailCodes: config.emailCodes === true, init, refresh, setPlan, saveVisit, saveNote,
-  saveCafe, requestCode, signIn, signInWithGiftCode, signOut, enablePush, pushStatus, nudge,
+  saveCafe, setCafeArchived, cancelPlan, requestCode, signIn, signInWithGiftCode, signOut, enablePush, pushStatus, nudge,
   subscribe(fn) { subscribers.add(fn); return () => subscribers.delete(fn); },
   enterDemo() {
     ++syncVersion;
