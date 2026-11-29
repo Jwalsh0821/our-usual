@@ -250,12 +250,9 @@ function places() {
     ).join('') || '<div class="empty-state">Add the first café to your collection.</div>'
   }</div>`;
 }
-function login() {
-  return `<div class="welcome-wrap"><div class="welcome"><div class="welcome-art"><img src="./assets/village-cafe.webp" alt="An illustrated neighborhood café"></div><div class="welcome-body"><span class="eyebrow">${
-    icon('lock', 14)
-  } Private invitation</span><h1>Our <em>Usual.</em></h1><p>A place for our mornings together.</p>${
-    store.configured
-      ? `<form id="auth-form" data-form="${pendingEmail ? 'verify' : 'request-code'}">${
+function emailLogin() {
+  return `<details class="hours-details" ${pendingEmail ? 'open' : ''}><summary>Use an email code</summary>
+      <form method="post" data-form="${pendingEmail ? 'verify' : 'request-code'}">${
         pendingEmail
           ? `<p class="subtle">Enter the code sent to <strong>${
             h(pendingEmail)
@@ -265,7 +262,17 @@ function login() {
         pendingEmail ? 'Open our mornings' : 'Email me a code'
       } ${icon('right', 16)}</button>${
         pendingEmail ? action('change-email', 'Use another email', 'text-link') : ''
-      }</form>`
+      }</form></details>`;
+}
+function login() {
+  return `<div class="welcome-wrap"><div class="welcome"><div class="welcome-art"><img src="./assets/village-cafe.webp" alt="An illustrated neighborhood café"></div><div class="welcome-body"><span class="eyebrow">${
+    icon('lock', 14)
+  } Private invitation</span><h1>Our <em>Usual.</em></h1><p>A place for our mornings together.</p>${
+    store.configured
+      ? `<form id="auth-form" method="post" data-form="gift-sign-in" autocomplete="off">
+        <label>Gift code<input name="giftCode" type="password" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="go" required></label>
+        <p class="form-error" role="alert"></p><button class="primary" type="submit">Open our mornings ${icon('right', 16)}</button>
+      </form>${store.emailCodes ? emailLogin() : ''}`
       : '<p class="subtle">The private invitation opens once the two accounts are configured.</p>'
   }${store.configured ? '' : action('demo', 'Explore the fictional demo', 'text-link')}</div></div></div>`;
 }
@@ -742,6 +749,12 @@ async function handleForm(form, values) {
       await store.requestCode(values.email);
       pendingEmail = values.email.trim();
       render();
+      break;
+    case 'gift-sign-in':
+      await store.signInWithGiftCode(values.giftCode);
+      form.reset();
+      render();
+      followDeepLink();
       break;
     case 'verify':
       await store.signIn(pendingEmail, values.code);

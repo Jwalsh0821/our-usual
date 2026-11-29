@@ -1,6 +1,7 @@
 // Run with node --test tests/store.test.mjs. All records exist only in this process.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 
 class MemoryStorage {
   constructor() { this.values = new Map(); }
@@ -168,5 +169,69 @@ test('private names refresh from membership, and each account sends either nudge
   await live.signOut();
   assert.equal(closed, true);
   assert.deepEqual(live.state.memberNames, {});
+  assert.equal(localStorage.getItem(cacheKey + 'private'), null);
+});
+
+test('gift codes open an approved session, reject invalid credentials, and stay out of storage', async t => {
+  const { config } = await import('../app/config.js');
+  const original = { ...config };
+  const online = navigator.onLine;
+  t.after(() => { Object.assign(config, original); navigator.onLine = online; });
+  Object.assign(config, { supabaseUrl: 'https://gift.example.test', supabaseKey: 'test-key' });
+  navigator.onLine = true;
+  const { store: live } = await import('../app/store.js?gift-codes');
+  const code = '0123456789ABCDEFGHJK';
+  const displayCode = 'oI23-4567 89ab-cdef-ghjk';
+  const hash = createHash('sha256').update('our-usual:gift-login:v1:' + code).digest('hex');
+  const cacheKey = 'our-usual:' + new URL('../', import.meta.url).pathname + ':' + config.supabaseUrl + ':';
+  const messages = [];
+  let available = false, passwordMatches = false, approved = true, connected = true;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (!connected) throw Error('offline');
+    const { pathname, search } = new URL(url);
+    const body = options.body ? JSON.parse(options.body) : null;
+    messages.push({ pathname, search, body });
+    switch (pathname) {
+      case '/rest/v1/rpc/gift_login_email':
+        return Response.json(available ? 'gift-user@example.test' : null);
+      case '/auth/v1/token':
+        return passwordMatches ? Response.json({
+          user: { id: 'sample-member' }, access_token: 'access', refresh_token: 'refresh', expires_in: 3600,
+        }) : Response.json({ msg: 'Invalid login credentials' }, { status: 400 });
+      case '/rest/v1/approved_members':
+        return Response.json(approved ? [{ user_id: 'sample-member', role: 'writer', name: 'Sample' }] : []);
+      default:
+        return Response.json([]);
+    }
+  });
+  const invalid = { message: 'That gift code didn’t work. Check the letters and numbers and try again.' };
+  assert.equal(live.emailCodes, false);
+  await assert.rejects(live.signInWithGiftCode('short'), invalid);
+  await assert.rejects(live.signInWithGiftCode('U'.repeat(20)), invalid);
+  assert.equal(messages.length, 0);
+  await assert.rejects(live.signInWithGiftCode(displayCode), invalid);
+  assert.deepEqual(messages, [{ pathname: '/rest/v1/rpc/gift_login_email', search: '', body: { p_lookup: hash } }]);
+  available = true;
+  await assert.rejects(live.signInWithGiftCode(displayCode), invalid);
+  assert.deepEqual(messages.at(-1), {
+    pathname: '/auth/v1/token', search: '?grant_type=password', body: { email: 'gift-user@example.test', password: code },
+  });
+  connected = false;
+  await assert.rejects(live.signInWithGiftCode(displayCode), /Check your connection/);
+  connected = true;
+  passwordMatches = true;
+  approved = false;
+  await assert.rejects(live.signInWithGiftCode(displayCode), /hasn’t been invited/);
+  assert.equal(localStorage.getItem(cacheKey + 'auth'), null);
+  approved = true;
+  await live.signInWithGiftCode(displayCode);
+  assert.equal(live.state.user.id, 'sample-member');
+  for (const storage of [localStorage, sessionStorage]) {
+    const snapshot = JSON.stringify([...storage.values.entries()]);
+    for (const value of [code, hash, displayCode, 'gift-user@example.test']) assert.ok(!snapshot.includes(value));
+  }
+  await live.signOut();
+  assert.equal(live.state.user, null);
+  assert.equal(localStorage.getItem(cacheKey + 'auth'), null);
   assert.equal(localStorage.getItem(cacheKey + 'private'), null);
 });

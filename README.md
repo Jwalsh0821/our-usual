@@ -4,66 +4,40 @@ A private café planner and collection of mornings for two. The gift opens on a 
 
 ## Christmas launch checklist
 
-**Start with step 1 on your Mac.** The free setup uses a public GitHub repository for the app code and a separate Supabase project for the two accounts and their shared records. Email codes can use an eligible free Gmail sender. The included GitHub address works for the QR card. [GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages) · [Supabase pricing](https://supabase.com/pricing)
+Each person opens the gift with their own private code. A signed-in phone remembers its session. The QR points to the ordinary app URL. These instructions set up a fresh copy.
 
 ### 1. Create the two projects
 
-- **Supabase.** Choose **New project** in a **Free** organization. Name it **Our Usual** and save its generated database password in your password manager. From **Connect** or project settings, copy the **Project URL**, **project reference** and **publishable key**. For a URL like `https://PROJECT_REF.supabase.co`, the first part is the reference. [Open Supabase](https://supabase.com/dashboard)
-- **GitHub.** Create an empty **public** repository named `our-usual`. Leave the README, license and .gitignore options unchecked. Copy its HTTPS repository URL. Your usual Pages address will be `https://YOUR-GITHUB-USERNAME.github.io/our-usual/`. [Create a repository](https://github.com/new)
+- **Supabase.** Create a project in a **Free** organization. Save the database password in your password manager. From **Connect** or project settings, copy the **Project URL**, **project reference** and **publishable key**. For a URL like `https://PROJECT_REF.supabase.co`, the first part is the reference. [Supabase dashboard](https://supabase.com/dashboard) · [Plan details](https://supabase.com/pricing)
+- **GitHub.** Fork this public repository into your account and keep its name **our-usual**. Clone your fork onto your Mac and open Terminal in the project folder. The public repository contains the app and fictional demo. Your two names, sign-in codes and memories belong in the private setup and Supabase. [Fork a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/fork-a-repo)
 
 ### 2. Install the private database
 
-Open **Terminal** on the Mac that has this project. Replace `YOUR_PROJECT_REF` with the reference from step 1. Run these lines in order. The login command opens your browser. Enter the database password if prompted, and check the project name before confirming the migrations. These commands use Node 20 or later through `npx`. [Supabase CLI setup](https://supabase.com/docs/guides/local-development/cli/getting-started)
+Use Node 20 or later. Run these commands from the project folder, replacing `YOUR_PROJECT_REF` with your own reference. Sign in through the browser when prompted and check the project name before confirming the migrations. [Supabase CLI setup](https://supabase.com/docs/guides/local-development/cli/getting-started)
 
 ```sh
-cd ~/Desktop/Projects/our_usual
 npx --yes supabase@2 login
 npx --yes supabase@2 link --project-ref YOUR_PROJECT_REF
 npx --yes supabase@2 db push
 ```
 
-### 3. Enable email codes and approve the two of you
+### 3. Prepare both gift codes
 
-1. Under **Authentication → Sign In / Providers**, enable **Email** and turn off **Allow new users to sign up** and **Allow anonymous sign-ins**. Under **URL Configuration**, set **Site URL** to your Pages address.
-2. In **Authentication → Email Templates → Magic Link**, set the subject to **Your Our Usual code** and the body to `<p>Your sign-in code is <strong>{{ .Token }}</strong>.</p>`. Save it. [Email templates](https://supabase.com/docs/guides/auth/auth-email-templates)
-3. Enable **Custom SMTP** in the project's authentication email settings so codes can reach both inboxes. For a dedicated Gmail sender that offers app passwords, turn on Google **2-Step Verification** and generate an app password named **Our Usual**. Enter sender name **Our Usual**, the full Gmail address for both **sender email** and **username**, host `smtp.gmail.com`, port `587` (STARTTLS), and the generated **app password**. Paste that password directly into Supabase. Either person’s sign-in address can use another mail provider. [Supabase email delivery](https://supabase.com/docs/guides/auth/auth-smtp) · [Google app passwords](https://support.google.com/accounts/answer/185833) · [Gmail SMTP settings](https://support.google.com/mail/answer/7104828)
-4. In **Authentication → Users → Add user → Create new user**, create each account with its real email, a generated password and **Auto Confirm User**. This prepares her account quietly. She will receive a code when she requests it.
-5. On the Mac where the gift was prepared, open `private/approve-accounts.sql` and copy it into the project's private **SQL Editor**. Replace the two email placeholders with the addresses from step 4 and click **Run**. The file already has both display names for the gift.
-
-<details>
-<summary>Account setup for a fresh checkout without the private file</summary>
-
-Copy each account’s UUID from **Authentication → Users**. In the private **SQL Editor**, replace all four uppercase placeholders below and click **Run**. The two account labels keep notes attached to their authors. Either person can plan a morning, add a note and use either nudge.
-
-```sql
-insert into public.approved_members (user_id, role, name) values
-  ('YOUR_USER_UUID', 'runner', $$YOUR_DISPLAY_NAME$$),
-  ('HER_USER_UUID', 'writer', $$HER_DISPLAY_NAME$$);
-```
-
-</details>
+1. In Supabase **Authentication → Sign In / Providers**, enable the **Email** provider. Turn off **Allow new users to sign up** and **Allow anonymous sign-ins**.
+2. Run `python3 scripts/gift_codes.py` locally. Enter both display names when asked. Open the resulting `private/new-gift-codes.txt`. This sheet contains each person’s private code, an internal account address and the setup SQL. The generated addresses work without an inbox.
+3. For each person, go to **Authentication → Users → Add user → Create new user**. Copy their **Account email** and **Auth password** from the sheet, check **Auto confirm user**, and create the user. This quietly prepares each account.
+4. In the project’s **SQL Editor**, paste the SQL section of the sheet, from `begin;` through `commit;`, and click **Run**. Keep the sheet on your Mac or in your password manager. Give each person their own grouped **Gift code**. They can type or paste it when they first open the app and reuse it on another device.
 
 ### 4. Publish the app
 
-1. In the GitHub repository, open **Settings → Secrets and variables → Actions → Variables**. Use the values from step 1 to add the **repository variables** `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`. Use the **publishable** key, normally beginning with `sb_publishable_`. Passwords, private keys and the completed account SQL belong in private settings.
-2. In **Settings → Pages → Build and deployment**, choose **GitHub Actions** as the source. If GitHub needs a first commit to show that option, select it just after the push below.
-3. In the same Terminal window, run these commands for the new empty repository. Replace the remote URL with your own. The file list keeps the private café draft and preview screenshots on your Mac.
-
-```sh
-git init -b main
-git add -- .gitignore .github README.md index.html manifest.webmanifest sw.js app assets scripts supabase tests
-git status --short
-git commit -m "Build Our Usual"
-git remote add origin https://github.com/YOUR-GITHUB-USERNAME/our-usual.git
-git push -u origin main
-```
-
-4. Open **Actions → Publish Our Usual**. Once the **deploy** job is green, open its **github-pages** URL and use that exact URL as the Supabase **Site URL**. After changing Pages settings or repository variables, choose **Run workflow** on `main` to rebuild. The ordinary live link should ask for an invited email. The fictional preview is available separately at `?demo=1`. [GitHub Pages workflow guide](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages)
+1. In your GitHub repository under **Settings → Secrets and variables → Actions → Variables**, add **repository variables** named `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` using the values from step 1. The publishable key normally begins with `sb_publishable_`.
+2. Under **Settings → Pages → Build and deployment**, set **Source** to **GitHub Actions**. In the repository’s **Actions** tab, enable workflows if prompted. Select **Publish Our Usual → Run workflow** on `main`. [Run a workflow](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)
+3. Once the **deploy** job is green, open its **github-pages** URL. Set that same address in Supabase under **Authentication → URL Configuration → Site URL**. The ordinary link opens a single **Gift code** field. Append `?demo=1` to visit the fictional demo. [GitHub Pages workflow guide](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages)
 
 ### 5. Prepare her first screen
 
 - If you have the prepared `private/first-cafe.sql` on your Mac, paste its contents into the private Supabase **SQL Editor** and click **Run**. This adds the first café to **Our usual** and pins the visit with its recorded date. The file stays on your Mac and is excluded from Git and the deployed website.
-- Sign in at the ordinary Pages URL with your own email code. On **Today**, open the pinned morning and choose **Add a line** if you want to leave her a note. If you're setting up a fresh copy without a private seed, use **Places → Add a place**, then **Our mornings → Save a morning**, pick the actual date and place, and check **Pin to the first screen**.
+- Sign in at the ordinary Pages URL with your own gift code. On **Today**, open the pinned morning and choose **Add a line** if you want to leave her a note. If you're setting up a fresh copy without a private seed, use **Places → Add a place**, then **Our mornings → Save a morning**, pick the actual date and place, and check **Pin to the first screen**.
 - Give **Somewhere new** a second choice under **Places → Add a place**. Paste its Apple Maps link and enter any opening times you know. To mark a favorite yourself, select **Include in “Our usual”** when adding or editing it. Choosing a future plan leaves your history untouched until someone saves a visit.
 
 ### 6. Test the gift and make the card
@@ -71,7 +45,7 @@ git push -u origin main
 1. On your iPhone, open the ordinary live URL in Safari. Use **Share → Add to Home Screen**, turn on **Open as Web App** if shown, then tap **Add**. Open the new icon and sign in. Check the date and line on the first card. [Apple’s Home Screen instructions](https://support.apple.com/guide/iphone/iphea86e5236/ios)
 2. Read a saved morning, switch to Airplane Mode and reopen it. Reconnect and confirm the app can load changes. During an active plan for today, try a nudge and open the Messages draft. For optional lock-screen delivery, finish the **Web Push** section of the [backend guide](supabase/README.md#web-push-optional), then test between the two installed apps.
 3. On December 24, open the app once more. A quiet Free project can pause after a week. If needed, use **Resume project** in Supabase and test the sign-in again. [Project pausing](https://supabase.com/docs/guides/platform/free-project-pausing)
-4. Give Codex the ordinary live Pages URL to generate the printable **“Pick our next morning?”** QR card. Her first scan opens the sign-in screen. Home Screen installation and notifications can wait until she wants them.
+4. Give Codex the ordinary live Pages URL to generate the printable **“Pick our next morning?”** QR card. Give her the card and her own code together. Her first scan opens the sign-in screen. Home Screen installation and notifications can wait until she wants them.
 
 ## Local preview and checks
 

@@ -388,6 +388,28 @@ async function signIn(email, code) {
   const auth = await request('/auth/v1/verify', {
     method: 'POST', body: { email: email.trim(), token: code.trim(), type: 'email' },
   });
+  await openPrivateSession(auth);
+}
+async function signInWithGiftCode(input) {
+  requireConnection();
+  const invalidCode = 'That gift code didn’t work. Check the letters and numbers and try again.';
+  const password = input.trim().toUpperCase().replace(/[\s-]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
+  if (!/^[0-9A-HJKMNP-TV-Z]{20}$/.test(password)) throw Error(invalidCode);
+  const bytes = new TextEncoder().encode('our-usual:gift-login:v1:' + password);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  const lookup = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+  const email = await request('/rest/v1/rpc/gift_login_email', { method: 'POST', body: { p_lookup: lookup } });
+  if (!email) throw Error(invalidCode);
+  let auth;
+  try {
+    auth = await request('/auth/v1/token?grant_type=password', { method: 'POST', body: { email, password } });
+  } catch (error) {
+    if ([400, 401, 403, 422].includes(error.status)) throw Error(invalidCode);
+    throw error;
+  }
+  await openPrivateSession(auth);
+}
+async function openPrivateSession(auth) {
   clearPrivate();
   persistSession(auth);
   liveMode();
@@ -514,7 +536,8 @@ async function nudge(planId, kind) {
 }
 
 export const store = {
-  state, configured, init, refresh, setPlan, saveVisit, saveNote, saveCafe, requestCode, signIn, signOut, enablePush, pushStatus, nudge,
+  state, configured, emailCodes: config.emailCodes === true, init, refresh, setPlan, saveVisit, saveNote,
+  saveCafe, requestCode, signIn, signInWithGiftCode, signOut, enablePush, pushStatus, nudge,
   subscribe(fn) { subscribers.add(fn); return () => subscribers.delete(fn); },
   enterDemo() {
     ++syncVersion;
