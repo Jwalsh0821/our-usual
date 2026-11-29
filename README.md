@@ -57,6 +57,13 @@ node --test tests/*.test.mjs supabase/tests/nudge.test.mjs
 python3 supabase/tests/postgres.py
 ```
 
+To check that **Recently saved** stays available while changing dates, keep the local preview running. With Google Chrome installed, run this iPhone-sized browser test from a second terminal.
+
+```sh
+npm install --no-save --package-lock=false playwright@1.62.1
+node --test tests/browser/recently-saved.test.cjs
+```
+
 The database checks need Docker. The Pages packager copies the static app into an empty output folder. Its production command, `python3 scripts/pages.py build --require-live`, reads the two GitHub variables and accepts an optional `VAPID_PUBLIC_KEY`. For a local demo build, use `python3 scripts/pages.py build`. The database stores New York calendar dates. Sign-out clears the device's private history cache.
 
 <details>

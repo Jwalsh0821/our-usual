@@ -396,3 +396,44 @@ test('confirmed cleanup survives a failed refresh and offline reopening', async 
   assert.deepEqual(reopened.state.plans, []);
   assert.equal(reopened.state.cafes[0].archived, true);
 });
+
+test('acknowledged café, plan, visit and note saves survive a dropped list refresh', async t => {
+  const { config } = await import('../app/config.js');
+  const original = { ...config }, online = navigator.onLine;
+  t.after(() => { Object.assign(config, original); navigator.onLine = online; });
+  Object.assign(config, { supabaseUrl: 'https://confirmed.example.test', supabaseKey: 'test-key' });
+  const key = 'our-usual:' + new URL('../', import.meta.url).pathname + ':' + config.supabaseUrl + ':';
+  const user = { id: 'sample', role: 'writer' }, date = todayNY();
+  const earlier = { id: 'earlier', date: '1999-01-01', cafeId: null, place: 'Sample walk',
+    planId: null, featured: true, notes: { runner: 'Partner note' } };
+  localStorage.setItem(key + 'auth', JSON.stringify({ userId: user.id, access: 'test', expires: Date.now() / 1000 + 3600 }));
+  localStorage.setItem(key + 'private', JSON.stringify({ user, cafes: [], plans: [], visits: [earlier] }));
+  navigator.onLine = false;
+  const { store: live } = await import('../app/store.js?confirmed-writes');
+  await live.init();
+  navigator.onLine = true;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const path = new URL(url).pathname;
+    if (path.endsWith('/cafes') && options.method === 'POST') {
+      return Response.json([{ ...JSON.parse(options.body), id: 'sample-cafe', is_archived: false }]);
+    }
+    if (path.endsWith('/set_plan')) return Response.json({ id: 'plan', day: date, cafe_id: 'sample-cafe' });
+    if (path.endsWith('/save_visit')) return Response.json({ id: 'visit', day: date, cafe_id: 'sample-cafe',
+      place: 'Sample café', plan_id: 'plan', featured: true });
+    if (path.endsWith('/save_note')) return new Response(null, { status: 204 });
+    throw Error('List refresh cannot connect.');
+  });
+  const cafeId = await live.saveCafe({ name: 'Sample café' });
+  assert.equal(live.state.cafes[0]?.id, cafeId);
+  const planId = await live.setPlan({ date, cafeId });
+  assert.equal(live.state.plans[0]?.id, planId);
+  const visitId = await live.saveVisit({ date, cafeId, planId, featured: true, note: 'New note' });
+  assert.deepEqual(live.state.visits.map(v => [v.id, v.featured]), [[visitId, true], ['earlier', false]]);
+  assert.equal(live.state.visits[0].notes.writer, 'New note');
+  await live.saveNote('earlier', 'Second note');
+  assert.deepEqual(live.state.visits[1].notes, { runner: 'Partner note', writer: 'Second note' });
+  navigator.onLine = false;
+  const { store: reopened } = await import('../app/store.js?confirmed-writes-offline');
+  await reopened.init();
+  assert.deepEqual(reopened.state.visits, live.state.visits);
+});
