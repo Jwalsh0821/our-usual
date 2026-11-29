@@ -1,5 +1,6 @@
 import { cafeSearchUrl, greetingNY, nextMorningNY, openingTime, shareNudge, store, todayNY } from './store.js';
 import { icon, postmark, stamp, sunburst } from './graphics.js';
+import { installPhotoGallery } from './gallery.js';
 import { preparePhoto } from './photo.js';
 import { installVisitSheetSizing } from './visit-sheet.js';
 
@@ -66,18 +67,8 @@ const main = document.querySelector('#main'),
 const setSheetVisit = installVisitSheetSizing(sheet);
 const pageStatus = document.createElement('div');
 let lastStatus = '', sheetDetail = null, lastSheetMarkup = '', lastShell = '';
-let selectedPhotoId = null, panelPhotoUrl = '';
+const gallery = installPhotoGallery(sheet);
 const photoDrafts = new WeakMap();
-function clearPanelPhoto() {
-  if (panelPhotoUrl) URL.revokeObjectURL(panelPhotoUrl);
-  panelPhotoUrl = '';
-}
-function displayPhoto(image, blob) {
-  clearPanelPhoto();
-  panelPhotoUrl = URL.createObjectURL(blob);
-  image.src = panelPhotoUrl;
-  image.hidden = false;
-}
 function navs() {
   return [['today', 'sun', 'Today'], ['mornings', 'book', 'Our mornings'], ['places', 'pin', 'Places']].map((
     [key, mark, name],
@@ -324,8 +315,7 @@ function render() {
     view.automaticDate = true;
   }
   if (oldUser && oldUser !== identity) {
-    selectedPhotoId = null;
-    clearPanelPhoto();
+    gallery.clear();
     if (sheet.open) sheet.close();
     shareText = '';
     pickerContext = null;
@@ -413,7 +403,7 @@ function openSheet(title, body, kicker = '', detail = null) {
   }
   sheetDetail = detail;
   lastSheetMarkup = detail ? markup : '';
-  clearPanelPhoto();
+  if (!isVisit) gallery.clear();
   panel.innerHTML = markup;
   setSheetVisit(isVisit ? detail.id : null);
   sheet.scrollTop = scrollTop;
@@ -447,7 +437,7 @@ function notify(text) {
 }
 sheet.addEventListener('close', () => {
   if (sheet.open) return;
-  clearPanelPhoto();
+  gallery.clear();
   sheetDetail = null;
   lastSheetMarkup = '';
   panel.innerHTML = '';
@@ -469,46 +459,13 @@ const errorsHtml = '<p class="form-error" role="alert"></p>';
 const submit = (label) =>
   `${errorsHtml}<button class="primary full" type="submit">${label} ${icon('right', 16)}</button>`;
 const days = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
-function visitPicture(v) {
+function visitGallery(v) {
   const photos = v.photos || [];
   if (!photos.length) return '';
-  const index = Math.max(0, photos.findIndex(photo => photo.id === selectedPhotoId));
-  const photo = photos[index];
-  const turn = (direction, adjacent) => `<button type="button" class="icon-button photo-turn" data-action="${direction.toLowerCase()}-photo"
-    data-id="${h(adjacent?.id)}" aria-label="${direction} photo" ${adjacent ? '' : 'disabled'}>${
-      icon(direction === 'Previous' ? 'back' : 'right', 17)
-    }</button>`;
-  const pages = photos.length > 1
-    ? `<div class="photo-pages">${turn('Previous', photos[index - 1])}<span>${index + 1} of ${photos.length}</span>${turn('Next', photos[index + 1])}</div>`
-    : '';
-  return `<figure class="memory-photo" data-photo-id="${h(photo.id)}">
-    <div class="photo-frame"><img hidden alt="${h('Photo from ' + placeName(v) + ' on ' + fullDate(v.date))}">
-      <p role="status">Opening photo…</p></div>
-    <figcaption>${pages}${!v.deleting && photo.userId === state.user.id ? action('remove-photo', 'Remove photo', 'text-link', photo.id) : ''}</figcaption>
-  </figure>`;
-}
-async function loadVisitPicture(id) {
-  const frame = panel.querySelector('.memory-photo');
-  if (!frame || frame.dataset.loading || (frame.dataset.failed && !state.online)) return;
-  const image = frame.querySelector('img');
-  if (!image.hidden) return;
-  frame.dataset.loading = 'true';
-  const owner = oldUser, caption = frame.querySelector('[role="status"]');
-  try {
-    const blob = await store.loadPhoto(id, frame.dataset.photoId);
-    if (frame.isConnected && sheet.open && oldUser === owner) {
-      displayPhoto(image, blob);
-      caption.hidden = true;
-    }
-  } catch (error) {
-    if (frame.isConnected && sheet.open && oldUser === owner) {
-      caption.textContent = error.message || 'Couldn’t open this photo.';
-      frame.dataset.failed = 'true';
-      if (state.online) caption.insertAdjacentHTML('beforeend', action('retry-photo', 'Try again', 'text-link', id));
-    }
-  } finally {
-    delete frame.dataset.loading;
-  }
+  const caption = placeName(v) + ' on ' + fullDate(v.date);
+  return `<section class="visit-gallery" aria-label="Photos" data-caption="${h(caption)}">${photos.map((photo, i) =>
+    `<button class="gallery-tile" type="button" data-action="open-photo" data-id="${h(photo.id)}" aria-label="Open photo ${i + 1} of ${photos.length}">
+      <img hidden alt=""><span class="photo-placeholder">Photo ${i + 1}</span></button>`).join('')}</section>`;
 }
 function openVisit(id) {
   const v = visit(id);
@@ -526,7 +483,7 @@ function openVisit(id) {
     }${action('edit-visit', 'Edit morning', 'text-link', id)}</div>`;
   openSheet(
     placeName(v),
-    `${visitPicture(v)}${notes}${controls}${
+    `${visitGallery(v)}${notes}${controls}${
       c
         ? `<div class="visit-history-link">${
           action('cafe-history', 'All mornings at ' + h(c.name) + ' ' + icon('right', 14), 'text-link', c.id)
@@ -536,7 +493,7 @@ function openVisit(id) {
     state.mode === 'demo' ? 'Fictional demo morning' : '',
     { type: 'visit', id, date: v.date },
   );
-  loadVisitPicture(id);
+  gallery.sync(v);
 }
 function photoForm(id) {
   if (!state.online) { notify('Connect to add a photo.'); return; }
@@ -548,14 +505,6 @@ function photoForm(id) {
     <p class="photo-preparing" role="status"></p>
     ${errorsHtml}<button type="submit" class="primary full" disabled><span>Save photos</span> ${icon('right', 16)}</button>
     </form>`, placeName(v), { parentVisit: id, returnAction: 'add-photo' });
-}
-function turnPhoto(photoId) {
-  if (sheetDetail?.type !== 'visit') return;
-  selectedPhotoId = photoId;
-  openVisit(sheetDetail.id);
-  if (document.activeElement === panel.querySelector('#sheet-title')) {
-    panel.querySelector('.photo-turn:not(:disabled)')?.focus({ preventScroll: true });
-  }
 }
 async function previewChosenPhoto(input) {
   const form = input.form, files = Array.from(input.files), owner = oldUser;
@@ -862,17 +811,7 @@ const handlers = {
   'settings': settings,
   'visit': openVisit,
   'add-photo': photoForm,
-  'next-photo': turnPhoto,
-  'previous-photo': turnPhoto,
-  'retry-photo': loadVisitPicture,
-  'remove-photo': photoId => {
-    if (!state.online) { notify('Connect to remove a photo.'); return; }
-    const v = visit(sheetDetail?.id);
-    if (!v?.photos?.some(p => p.id === photoId && p.userId === state.user.id)) return;
-    openSheet('Remove this photo?', `<p>This removes the photo from this morning for both of you.</p>
-      <form data-form="remove-photo" data-id="${h(v.id)}" data-photo="${h(photoId)}">${submit('Remove photo')}</form>`,
-      placeName(v), { parentVisit: v.id, returnAction: 'remove-photo' });
-  },
+  'open-photo': gallery.open,
   'new-visit': () => visitForm(),
   'save-plan': (id) => visitForm(null, plan(id)),
   'edit-visit': id => {
@@ -1039,18 +978,8 @@ async function handleForm(form, values) {
         form.elements.photo.disabled = false;
       }
       if (current()) {
-        selectedPhotoId = draft.photos[total - 1].id;
         openVisit(id);
         notify(total === 1 ? 'Photo saved.' : `${total} photos saved.`);
-      }
-      break;
-    }
-    case 'remove-photo': {
-      const owner = oldUser;
-      await store.removePhoto(id, form.dataset.photo);
-      if (oldUser === owner && form.isConnected && sheet.open) {
-        openVisit(id);
-        notify('Photo removed.');
       }
       break;
     }

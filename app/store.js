@@ -125,7 +125,7 @@ function writeDemo(fn) {
 class ApiError extends Error {
   constructor(message, status, code) { super(message); this.status = status; this.code = code; }
 }
-async function request(path, { method = 'GET', body, token, headers = {}, receiveBlob = false } = {}) {
+async function request(path, { method = 'GET', body, token, headers = {}, receiveBytes = false } = {}) {
   if (!configured) throw Error('Private sign-in is available after the two accounts are configured.');
   const upload = body instanceof Blob;
   let response;
@@ -135,10 +135,10 @@ async function request(path, { method = 'GET', body, token, headers = {}, receiv
       headers: { apikey: config.supabaseKey, ...(token ? { Authorization: 'Bearer ' + token } : {}),
         ...(body !== undefined ? { 'Content-Type': upload ? body.type : 'application/json' } : {}), ...headers },
       body: upload ? body : JSON.stringify(body),
-      signal: AbortSignal.timeout(upload || receiveBlob ? 60000 : 15000),
+      signal: AbortSignal.timeout(upload || receiveBytes ? 60000 : 15000),
     });
   } catch { throw new ApiError('Couldn’t reach the private app. Check your connection and try again.', 0); }
-  if (response.ok && receiveBlob) return response.blob();
+  if (response.ok && receiveBytes) return response.arrayBuffer();
   const raw = await response.text();
   let data;
   try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
@@ -653,7 +653,7 @@ async function cachePhoto(ctx, cacheKey, blob, check = ctx.check) {
   await photoFiles(ctx.scope, files => files.put(bytes, cacheKey), check);
 }
 
-async function loadPhoto(visitId, photoId) {
+async function loadPhotoBytes(visitId, photoId) {
   const ctx = photoContext(visitId);
   const photo = ctx.visit.photos?.find(p => p.id === photoId);
   if (!photo) throw Error('This photo is no longer here.');
@@ -666,16 +666,20 @@ async function loadPhoto(visitId, photoId) {
   const cacheKey = ctx.cacheKey(photoId);
   const cached = await photoFiles(ctx.scope, files => files.get(cacheKey), check).catch(() => null);
   check();
-  if (cached) return new Blob([cached], { type: 'image/jpeg' });
+  if (cached) return cached;
   if (ctx.scope === 'demo') throw Error('This demo photo is no longer on this device.');
   if (!navigator.onLine) throw Error('Connect to open this photo for the first time.');
   const auth = await memberSession(ctx.userId);
-  const blob = await request('/storage/v1/object/authenticated/morning-photos/' + photoPath(visitId, photo), {
-    token: auth.access, receiveBlob: true,
+  const bytes = await request('/storage/v1/object/authenticated/morning-photos/' + photoPath(visitId, photo), {
+    token: auth.access, receiveBytes: true,
   });
-  await cachePhoto(ctx, cacheKey, blob, check).catch(() => {});
+  await photoFiles(ctx.scope, files => files.put(bytes, cacheKey), check).catch(() => {});
   check();
-  return blob;
+  return bytes;
+}
+
+async function loadPhoto(visitId, photoId) {
+  return new Blob([await loadPhotoBytes(visitId, photoId)], { type: 'image/jpeg' });
 }
 
 function addVisitPhoto(data, visitId, photo) {
@@ -931,7 +935,7 @@ async function nudge(planId, kind) {
 
 export const store = {
   state, configured, emailCodes: config.emailCodes === true, init, refresh, setPlan, saveVisit, saveNote, deleteVisit,
-  claimGiftOpening, addPhoto, loadPhoto, removePhoto,
+  claimGiftOpening, addPhoto, loadPhoto, loadPhotoBytes, removePhoto,
   saveCafe, setCafeArchived, cancelPlan, requestCode, signIn, signInWithGiftCode, signOut, enablePush, pushStatus, nudge,
   subscribe(fn) { subscribers.add(fn); return () => subscribers.delete(fn); },
   enterDemo() {

@@ -17,6 +17,7 @@ const shapes = {
   close: '<path d="m5 5 14 14M19 5 5 19"/>',
   check: '<path d="m4 12 5 5L20 6"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
+  trash: '<path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/>',
   edit: '<path d="m4 20 4.5-1.1 11-11-3.4-3.4-11 11zM14.5 6.3l3.4 3.4"/>',
   star: '<path d="m12 2 2.7 6.8L22 10l-5.5 5.1 1.4 7L12 18.2l-6 3.9 1.4-7L2 10l7.3-1.2z"/>',
   bookmark: '<path d="M6 3h12v18l-6-4-6 4z"/>',
