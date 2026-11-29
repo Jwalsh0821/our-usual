@@ -219,7 +219,7 @@ async function refresh() {
     const [cafes, plans, visits, notes, photos] = await Promise.all([
       rows('cafes', 'id,name,maps_url,detail,hours,is_usual,is_archived', token, 'name.asc,id.asc'),
       rows('plans', 'id,day,cafe_id', token, 'day.asc'),
-      rows('visits', 'id,day,cafe_id,place,plan_id,featured', token, 'day.desc'),
+      rows('visits', 'id,day,cafe_id,place,plan_id,featured,is_deleting', token, 'day.desc'),
       rows('notes', 'visit_id,user_id,body', token, 'visit_id.asc,user_id.asc'),
       rows('visit_photos', 'visit_id,user_id,id,created_at', token, 'created_at.asc,id.asc').catch(() => null),
     ]);
@@ -234,15 +234,18 @@ async function refresh() {
       for (const photo of photos) (photosByVisit[photo.visit_id] ||= []).push({
         id: photo.id, userId: photo.user_id, createdAt: photo.created_at,
       });
-      if (state.user?.id === userId) {
-        for (const visit of state.visits) for (const old of visit.photos || []) {
+    }
+    if (state.user?.id === userId) {
+      const visitIds = new Set(visits.map(v => v.id));
+      for (const visit of state.visits) {
+        if (!visitIds.has(visit.id)) clearVisitPhotos('private', userId, visit.id);
+        else if (!photos) photosByVisit[visit.id] = visit.photos || [];
+        else for (const old of visit.photos || []) {
           if (!photosByVisit[visit.id]?.some(p => p.id === old.id)) {
             photoFiles('private', files => files.delete([userId, visit.id, old.id])).catch(() => {});
           }
         }
       }
-    } else if (state.user?.id === userId) {
-      for (const visit of state.visits) photosByVisit[visit.id] = visit.photos || [];
     }
     const data = { user: { id: userId, role: me.role },
       memberNames: Object.fromEntries(members.filter(m => m.name?.trim()).map(m => [m.role, m.name.trim()])),
@@ -309,21 +312,23 @@ async function init() {
   }
 }
 
+function patchPrivateCache(userId, apply) {
+  if (state.mode !== 'live' || state.user?.id !== userId || read('auth')?.userId !== userId) return;
+  const cached = read('private');
+  if (cached?.user?.id !== userId) return;
+  ++syncVersion;
+  const data = order({ ...cached, ...apply(cached) });
+  write('private', data);
+  update(data);
+}
+
 async function afterWrite(fn, confirmedChange) {
   const auth = await memberSession();
   const result = await fn(auth.access);
   const record = Array.isArray(result) ? result[0] : result;
   if (read('auth')?.userId === auth.userId && state.mode === 'live') {
-    if (confirmedChange && state.user?.id === auth.userId) {
-      // The write succeeded even if the next list request loses its connection.
-      const cached = read('private');
-      if (cached?.user?.id === auth.userId) {
-        ++syncVersion;
-        const data = order({ ...cached, ...confirmedChange(cached, record) });
-        write('private', data);
-        update(data);
-      }
-    }
+    // The write succeeded even if the next list request loses its connection.
+    if (confirmedChange) patchPrivateCache(auth.userId, cached => confirmedChange(cached, record));
     await refresh().catch(() => {});
   }
   return record?.id;
@@ -351,7 +356,7 @@ async function rpc(method, body, token) {
 async function claimGiftOpening(visitId) {
   const { mode, user } = state;
   const eligible = () => user?.role === 'writer' && state.mode === mode && state.user?.id === user.id &&
-    state.visits.some(visit => visit.id === visitId && visit.featured);
+    state.visits.some(visit => visit.id === visitId && visit.featured && !visit.deleting);
   if (!eligible()) return false;
   try {
     if (mode === 'demo') {
@@ -389,7 +394,7 @@ function planFromRow(row) {
 
 function visitFromRow(row, notes = {}, photos = []) {
   return { id: row.id, date: row.day, cafeId: row.cafe_id, place: row.place,
-    planId: row.plan_id, featured: row.featured, notes, photos };
+    planId: row.plan_id, featured: row.featured, deleting: Boolean(row.is_deleting), notes, photos };
 }
 
 function replaceRecord(records, record) {
@@ -562,6 +567,66 @@ async function saveNote(visitId, body) {
 const photoBucket = '/storage/v1/object/morning-photos';
 const photoUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+function clearVisitPhotos(scope, owner, visitId) {
+  // Keys have the form [owner, visit, photo UUID]. An array sorts after every UUID string.
+  return photoFiles(scope, files => files.delete(IDBKeyRange.bound([owner, visitId], [owner, visitId, []])))
+    .catch(() => {});
+}
+
+function withoutVisit(data, visitId, deletedPlanIds) {
+  const visit = data.visits.find(v => v.id === visitId);
+  const visits = data.visits.filter(v => v.id !== visitId);
+  // An interrupted reply may be retried after the server already removed the
+  // plan. Use the same association rules for that cached view and for the demo.
+  const ids = deletedPlanIds?.length ? new Set(deletedPlanIds) : new Set(data.plans
+    .filter(p => visit && (p.id === visit.planId || p.date === visit.date) &&
+      !visits.some(v => p.id === v.planId || p.date === v.date)).map(p => p.id));
+  return { visits, plans: data.plans.filter(p => !ids.has(p.id)) };
+}
+
+async function deleteVisit(visitId, expected = state.visits.find(v => v.id === visitId)) {
+  requireMember();
+  if (!visitId || !expected) throw Error('Reopen this morning before deleting it.');
+  const { mode, user } = state;
+  if (mode === 'demo') {
+    await writeDemo(data => {
+      if (state.mode !== mode || state.user?.id !== user.id) throw Error('Your sign-in changed. Open this morning again.');
+      const visit = data.visits.find(v => v.id === visitId);
+      if (visit && (visit.date !== expected.date || visit.place !== expected.place)) {
+        throw Error('This morning has changed. Reopen it before deleting.');
+      }
+      Object.assign(data, withoutVisit(data, visitId));
+    });
+    await clearVisitPhotos('demo', 'demo', visitId);
+    return;
+  }
+  try {
+    await afterWrite(async token => {
+      const paths = await rpc('begin_delete_visit', { p_id: visitId, p_day: expected.date, p_place: expected.place }, token);
+      if (!Array.isArray(paths) || paths.some(path => typeof path !== 'string' || !path.startsWith(visitId + '/'))) {
+        throw Error('Couldn’t confirm which photos belong to this morning. Try again.');
+      }
+      patchPrivateCache(user.id, data => ({
+        visits: data.visits.map(v => v.id === visitId ? { ...v, deleting: true, featured: false } : v),
+      }));
+      for (let start = 0; start < paths.length; start += 100) {
+        const auth = await memberSession(user.id);
+        await request(photoBucket, { method: 'DELETE', token: auth.access, body: { prefixes: paths.slice(start, start + 100) } });
+      }
+      // The server checks that every object is gone before committing the
+      // visit, notes and plan deletion. A Storage response alone is insufficient.
+      const auth = await memberSession(user.id);
+      const planIds = await rpc('finish_delete_visit', { p_id: visitId }, auth.access);
+      if (!Array.isArray(planIds)) throw Error('Couldn’t confirm deletion. Try again.');
+      return { planIds };
+    }, (cached, result) => withoutVisit(cached, visitId, result.planIds));
+  } catch (error) {
+    if (error.status === 0 || error.status >= 500) throw Error('Couldn’t confirm deletion. Reconnect and try again.');
+    throw error;
+  }
+  await clearVisitPhotos('private', user.id, visitId);
+}
+
 function photoContext(visitId) {
   const { mode, user } = state;
   function check() {
@@ -660,8 +725,13 @@ async function addPhoto(visitId, blob, draftId = crypto.randomUUID()) {
       }
       return photo;
     }, data => addVisitPhoto(data, visitId, photo));
-    if (!recoveredUpload && state.visits.find(v => v.id === visitId)?.photos?.some(p => p.id === draftId)) {
-      await cachePhoto(ctx, cacheKey, blob).catch(() => {});
+    if (!recoveredUpload) {
+      await cachePhoto(ctx, cacheKey, blob, () => {
+        ctx.check();
+        if (!state.visits.find(v => v.id === visitId)?.photos?.some(p => p.id === draftId)) {
+          throw Error('This photo is no longer here.');
+        }
+      }).catch(() => {});
     }
   }
   return draftId;
@@ -860,7 +930,7 @@ async function nudge(planId, kind) {
 }
 
 export const store = {
-  state, configured, emailCodes: config.emailCodes === true, init, refresh, setPlan, saveVisit, saveNote,
+  state, configured, emailCodes: config.emailCodes === true, init, refresh, setPlan, saveVisit, saveNote, deleteVisit,
   claimGiftOpening, addPhoto, loadPhoto, removePhoto,
   saveCafe, setCafeArchived, cancelPlan, requestCode, signIn, signInWithGiftCode, signOut, enablePush, pushStatus, nudge,
   subscribe(fn) { subscribers.add(fn); return () => subscribers.delete(fn); },

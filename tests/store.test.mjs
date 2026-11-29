@@ -583,3 +583,96 @@ test('both members can add a private photo, retry one upload, and remove only th
   assert.equal(serverPhotos.size, 1);
   assert.ok(!localStorage.getItem(key + 'private').includes('fixture'));
 });
+
+test('deleting a demo morning removes its notes and its plans while preserving other visits and cafés', async t => {
+  const { config } = await import('../app/config.js');
+  const original = { ...config }, online = navigator.onLine;
+  t.after(() => { Object.assign(config, original); navigator.onLine = online; });
+  Object.assign(config, { supabaseUrl: 'https://delete-demo.example.test', supabaseKey: 'test' });
+  navigator.onLine = true;
+  const { store: demo } = await import('../app/store.js?delete-demo');
+  demo.enterDemo();
+  const cafeId = demo.state.cafes[0].id, date = todayNY();
+  const linkedId = await demo.setPlan({ date: '2099-06-07', cafeId });
+  const atDate = await demo.setPlan({ date, cafeId });
+  const otherVisit = await demo.saveVisit({ date: '1990-03-01', cafeId, planId: atDate });
+  const target = await demo.saveVisit({ date, cafeId, planId: linkedId, note: 'Fictional first note' });
+  demo.switchRole('runner');
+  await demo.saveNote(target, 'Fictional second note');
+  const snapshot = demo.state.visits.find(v => v.id === target);
+  assert.equal(Object.keys(snapshot.notes).length, 2);
+  await assert.rejects(demo.deleteVisit(target, { ...snapshot, date: '1998-01-01' }), /has changed/);
+  await demo.deleteVisit(target, snapshot);
+  await demo.deleteVisit(target, snapshot);
+  assert.equal(demo.state.visits.some(v => v.id === target), false);
+  assert.equal(demo.state.plans.some(p => p.id === linkedId), false);
+  assert.ok(demo.state.plans.some(p => p.id === atDate));
+  assert.ok(demo.state.visits.some(v => v.id === otherVisit));
+  assert.ok(demo.state.cafes.some(c => c.id === cafeId));
+});
+
+test('shared visit deletion waits for both authors’ photo cleanup, retries a lost receipt and survives a failed refresh', async t => {
+  const { config } = await import('../app/config.js');
+  const original = { ...config }, online = navigator.onLine;
+  t.after(() => { Object.assign(config, original); navigator.onLine = online; });
+  Object.assign(config, { supabaseUrl: 'https://delete-visit.example.test', supabaseKey: 'test-key' });
+  const key = 'our-usual:' + new URL('../', import.meta.url).pathname + ':' + config.supabaseUrl + ':';
+  const user = { id: 'person-runner', role: 'runner' }, id = crypto.randomUUID();
+  const plan = { id: 'linked', date: '2000-01-02' }, other = { id: 'other', date: '2000-01-03' };
+  const visit = { id, date: '2000-01-01', place: 'Sample walk', planId: plan.id, featured: true,
+    notes: { runner: 'One note', writer: 'Another note' }, photos: [] };
+  const sameDay = { id: 'same-day', date: visit.date };
+  const account = uid => localStorage.setItem(key + 'auth', JSON.stringify({
+    userId: uid, access: uid, expires: Date.now() / 1000 + 3600,
+  }));
+  account(user.id);
+  localStorage.setItem(key + 'private', JSON.stringify({ user, cafes: [], plans: [plan, sameDay, other], visits: [visit] }));
+  navigator.onLine = false;
+  const { store: live } = await import('../app/store.js?delete-live');
+  await live.init();
+  await assert.rejects(live.deleteVisit(id, visit), /Connect/);
+  navigator.onLine = true;
+  account('switched');
+  await assert.rejects(live.deleteVisit(id, visit), /sign-in changed/);
+  account(user.id);
+  let photos = [id + '/person-runner/one.jpg', id + '/person-writer/two.jpg'];
+  let storageUnavailable = true, finishCalls = 0;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const path = new URL(url).pathname;
+    assert.equal(options.headers.Authorization, 'Bearer ' + user.id);
+    if (path.endsWith('/begin_delete_visit')) {
+      assert.deepEqual(JSON.parse(options.body), { p_id: id, p_day: visit.date, p_place: visit.place });
+      return Response.json(photos);
+    }
+    if (path === '/storage/v1/object/morning-photos') {
+      assert.equal(options.method, 'DELETE');
+      assert.deepEqual(JSON.parse(options.body), { prefixes: photos });
+      if (storageUnavailable) throw Error('Storage offline');
+      photos = [];
+      return Response.json([]);
+    }
+    if (path.endsWith('/finish_delete_visit')) {
+      assert.deepEqual(JSON.parse(options.body), { p_id: id });
+      assert.deepEqual(photos, []);
+      if (++finishCalls === 1) throw Error('Lost response after commit');
+      return Response.json([]); // The other device already saw the acknowledged deletion.
+    }
+    throw Error('List refresh offline');
+  });
+  await assert.rejects(live.deleteVisit(id, visit), /confirm deletion/);
+  assert.equal(finishCalls, 0);
+  assert.equal(live.state.visits.length, 1);
+  const pending = JSON.parse(localStorage.getItem(key + 'private')).visits[0];
+  assert.equal(pending.deleting, true);
+  assert.equal(pending.featured, false);
+  storageUnavailable = false;
+  await assert.rejects(live.deleteVisit(id, visit), /confirm deletion/);
+  assert.equal(live.state.visits.length, 1);
+  await live.deleteVisit(id, visit);
+  navigator.onLine = false;
+  const { store: reopened } = await import('../app/store.js?delete-live-offline');
+  await reopened.init();
+  assert.deepEqual(reopened.state.visits, []);
+  assert.deepEqual(reopened.state.plans, [other]);
+  assert.equal(localStorage.getItem(key + 'private').includes('Another note'), false);
+});

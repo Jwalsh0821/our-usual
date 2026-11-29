@@ -940,6 +940,19 @@ body:has(dialog[open]) {
 .sheet-handle {
   display: none;
 }
+.visit-toolbar {
+  position: relative;
+}
+.visit-toolbar .close-btn {
+  position: absolute;
+  right: 0;
+}
+.visit-grip {
+  display: none;
+}
+.visit-sheet .sheet-head {
+  padding-right: 50px;
+}
 .close-btn {
   height: 38px;
   width: 38px;
@@ -1732,6 +1745,75 @@ p.form-error {
     background: #c8baab;
     border-radius: 8px;
     margin: 0 auto 13px;
+  }
+  dialog.visit-sheet {
+    padding-top: 0;
+    max-height: 72dvh;
+  }
+  dialog.visit-expanded {
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+  }
+  dialog.visit-dragging {
+    height: var(--visit-drag-height);
+    max-height: 100dvh;
+  }
+  .visit-toolbar {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 48px;
+    margin: 0 -20px 4px;
+    background: #fffbf2;
+  }
+  .visit-toolbar .close-btn {
+    right: 12px;
+    width: 44px;
+    height: 44px;
+  }
+  .visit-expanded .visit-toolbar {
+    height: calc(48px + env(safe-area-inset-top, 0px));
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+  .visit-expanded .visit-print {
+    height: clamp(108px, 21dvh, 172px);
+  }
+  .visit-expanded .photo-frame img {
+    max-height: 56dvh;
+  }
+  .visit-grip {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    width: 50%;
+    min-height: 44px;
+    color: var(--wine-deep);
+    background: transparent;
+    border: 0;
+    border-radius: 6px;
+    font-size: 0.72rem;
+    cursor: ns-resize;
+  }
+  .visit-grip::before {
+    content: '';
+    width: 33px;
+    height: 4px;
+    background: #a99888;
+    border-radius: 8px;
+  }
+  .visit-sheet .sheet-head {
+    padding-right: 0;
+  }
+  .visit-grip, .visit-sheet .sheet-head {
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
   }
   .sheet-head h2 {
     font-size: 1.9rem;

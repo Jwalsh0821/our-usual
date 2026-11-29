@@ -36,6 +36,68 @@ def sql(query, user=None, role=None, denied=False, expected_error=None):
     return result.stdout.strip()
 
 
+def check_visit_deletion(cafe):
+    day = f"{TODAY}-20"
+    place = "Fictional deletion fixture"
+    plan = sql(f"insert into plans(day,cafe_id) values ({day},'{cafe}') returning id")
+    visit = sql(f"select (save_visit({day},p_place=>'{place}',p_plan_id=>'{plan}',p_note=>'First note')).id", WRITER)
+    sql(f"select save_note('{visit}','Second note')", RUNNER)
+    begin = f"select begin_delete_visit('{visit}',{day},'{place}')"
+    finish = f"select finish_delete_visit('{visit}')"
+    paths = [f"{visit}/{owner}/{uuid4()}.jpg" for owner in (WRITER, RUNNER)]
+    def upload(path):
+        return f"insert into storage.objects(bucket_id,name) values ('morning-photos','{path}')"
+    for command in (begin, finish):
+        sql(command, THIRD, denied=True)
+        sql(command, role="anon", denied=True)
+    sql(finish, RUNNER, expected_error="Confirm deletion first")
+    sql(f"select begin_delete_visit('{visit}',{day},'Stale place')", WRITER, expected_error="has changed")
+    sql(f"select begin_delete_visit('{visit}',{day}-1,'{place}')", WRITER, expected_error="has changed")
+    sql(upload(paths[0]), WRITER)
+    assert sql(f"delete from storage.objects where name='{paths[0]}' returning name", RUNNER) == ""
+    # An upload in its final metadata transaction must be included by begin.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        uploading = pool.submit(sql, f"begin; {upload(paths[1])}; select pg_advisory_xact_lock(190116,2); select pg_sleep(1); commit", RUNNER)
+        for _ in range(40):
+            if sql("select exists(select from pg_locks where locktype='advisory' and classid=190116 and objid=2 and granted)") == "t":
+                break
+            time.sleep(.02)
+        else:
+            raise AssertionError("Upload transaction did not reach its synchronization point")
+        assert sql(begin, RUNNER) == "{" + ",".join(sorted(paths)) + "}"
+        uploading.result()
+    sql(finish, RUNNER, expected_error="photos are still here")
+    sql(upload(f"{visit}/{WRITER}/{uuid4()}.jpg"), WRITER, denied=True)
+    sql(f"select save_note('{visit}','A late edit')", RUNNER, expected_error="no longer available to edit")
+    sql(f"select save_visit({day},p_place=>'Late rename',p_id=>'{visit}')", WRITER, expected_error="being deleted")
+    assert sql(f"select count(*) from notes where visit_id='{visit}'", WRITER) == "2"
+    # These DELETEs simulate the Storage API's metadata authorization in stock
+    # Postgres. Production bytes are removed through the Storage API.
+    assert sql(f"delete from storage.objects where name='{paths[0]}' returning name", THIRD) == ""
+    assert sql(f"delete from storage.objects where name='{paths[0]}' returning name", RUNNER) == paths[0]
+    assert sql(begin, WRITER) == "{" + paths[1] + "}"
+    assert sql(f"delete from storage.objects where name='{paths[1]}' returning name", WRITER) == paths[1]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda user: sql(finish, user), (WRITER, RUNNER)))
+    assert sorted(results) == sorted(["{}", "{" + plan + "}"])
+    assert sql(begin, RUNNER) == sql(finish, RUNNER) == "{}"
+    assert sql(f"select count(*) from notes where visit_id='{visit}'", RUNNER) == "0"
+    assert sql(f"select count(*) from visits where id='{visit}'", RUNNER) == "0"
+    assert sql(f"select count(*) from plans where id='{plan}'", RUNNER) == "0"
+    assert sql(f"select count(*) from cafes where id='{cafe}'", RUNNER) == "1"
+    # A date correction can leave two memories associated with a plan by
+    # different routes: explicit FK and calendar day. Preserve the other one.
+    shared = sql(f"insert into plans(day,cafe_id) values ({day},'{cafe}') returning id")
+    corrected = sql(f"select (save_visit({day}-1,p_place=>'A different day',p_plan_id=>'{shared}')).id", WRITER)
+    same_day = sql(f"select (save_visit({day},p_place=>'{place}')).id", RUNNER)
+    assert sql(f"select begin_delete_visit('{corrected}',{day}-1,'A different day')", WRITER) == "{}"
+    assert sql(f"select finish_delete_visit('{corrected}')", WRITER) == "{}"
+    assert sql(f"select count(*) from plans where id='{shared}'", WRITER) == "1"
+    assert sql(f"select begin_delete_visit('{same_day}',{day},'{place}')", RUNNER) == "{}"
+    assert sql(f"select finish_delete_visit('{same_day}')", RUNNER) == "{" + shared + "}"
+    print("PASS permanent morning deletion, both authors' photos and notes, concurrent uploads and retries, linked plans and access")
+
+
 def run():
     # Stock Postgres supplies the real RLS and transaction engine. Data-service
     # tables and request claims are fixtures; the app migrations are exact.
@@ -200,6 +262,7 @@ def run():
     sql(archive(other, "false"), WRITER)
     assert sql(f"select (set_plan({TODAY}+4,'{other}')).cafe_id", WRITER) == other
     print("PASS cancel/restore/archive, stale plans, saved visits, in-flight nudges and member-only permissions")
+    check_visit_deletion(cafe)
 
     # Only the disposable test database overrides its clock. The deployed RPC
     # accepts a visit ID and always uses the server's own time.
