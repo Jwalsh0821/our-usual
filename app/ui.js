@@ -227,12 +227,15 @@ function today() {
   const recent = (featured
     ? state.visits.filter(v => v.id !== featured?.id && v.id !== completed?.id)
     : state.visits).slice(0, 2);
-  return `<div class="greeting"><div><div class="eyebrow date-line"><span></span>${
+  const heading = `<div class="greeting"><div><div class="eyebrow date-line"><span></span>${
     h(dateFormat(now, { weekday: 'long', month: 'long', day: 'numeric' }))
   }</div><h1${christmas ? ' class="christmas-greeting"' : ''}>${lead} <span><em>${h(ending)}.</em> ${greeting === 'Evening' ? icon('moon', 29) : sunburst()}</span></h1></div><span class="locale">${
     icon('pin', 14)
-  } West Village, NY</span></div>
-  <div class="morning-sections${showPrint ? ' everyday-home' : ''}">${showPrint ? '<div class="neighborhood-print" aria-hidden="true"><img src="./assets/village-cafe.webp" alt=""></div>' : memory}${planner}</div>
+  } West Village, NY</span></div>`;
+  const overview = showPrint
+    ? `<div class="morning-sections everyday-home">${heading}<div class="neighborhood-print" aria-hidden="true"><img src="./assets/village-cafe.webp" alt=""></div>${planner}</div>`
+    : `${heading}<div class="morning-sections">${memory}${planner}</div>`;
+  return `${overview}
   ${recent.length ? `<section class="recent-section"><div class="section-head"><h2>Recently saved</h2>${
     action('nav', `View all ${icon('right', 15)}`, 'text-link', 'mornings')
   }</div>
@@ -271,15 +274,15 @@ function mornings() {
 function places() {
   const active = state.cafes.filter(c => !c.archived);
   const removed = state.cafes.filter(c => c.archived);
-  return `<div class="page-head"><div><div class="eyebrow date-line"><span></span>The café collection</div><h1>Our <em>places.</em></h1></div>${
+  return `<div class="page-head"><h1>Our <em>places.</em></h1>${
     action('add-cafe', icon('plus', 17) + ' Add a place', 'primary')
   }</div><div class="section-head"><h2>Opening times</h2>${dateChoice()}</div><div class="cafe-grid">${
     active.map((c) =>
       `<button class="cafe-tile" data-action="cafe" data-id="${h(c.id)}"><span class="cafe-tile-meta">${
         icon(c.usual ? 'cup' : 'pin', 24)
-      }${c.usual ? '<span>OUR USUAL</span>' : ''}</span><strong>${h(c.name)}</strong><span>${
-        h(c.detail)
-      }</span><small>${icon('clock', 14)} ${h(hours(c, view.date))}</small></button>`
+      }${c.usual ? '<span>OUR USUAL</span>' : ''}</span><strong>${h(c.name)}</strong>${
+        c.detail ? `<span>${h(c.detail)}</span>` : ''
+      }<small>${icon('clock', 14)} ${h(hours(c, view.date))}</small></button>`
     ).join('') || '<div class="empty-state">Add a café to your collection.</div>'
   }</div>${removed.length ? `<details class="removed-places"><summary>Removed places (${removed.length})</summary>${
     removed.map(c => action('cafe', h(c.name) + ' ' + icon('chevron', 14), 'text-link', c.id)).join('')
@@ -355,7 +358,7 @@ function render() {
     main.prepend(pageStatus);
     lastMarkup = html;
   }
-  if (sheet.open && sheetDetail) {
+  if (sheet.open && sheetDetail?.type) {
     const { type, id } = sheetDetail;
     const record = type === 'visit' ? visit(id) : cafe(id);
     if (record) handlers[type](id);
@@ -371,7 +374,7 @@ function go(page, filter = null) {
   const url = new URL(location.href);
   url.hash = page === 'today' ? '' : page;
   url.searchParams.delete('plan');
-  history.pushState({}, '', url);
+  if (url.href !== location.href) history.pushState({}, '', url);
   render();
   window.scrollTo({ top: 0 });
   main.focus({ preventScroll: true });
@@ -379,16 +382,28 @@ function go(page, filter = null) {
 }
 function openSheet(title, body, kicker = '', detail = null) {
   const isVisit = detail?.type === 'visit';
+  const nested = Boolean(detail?.parentVisit);
+  if (nested) {
+    if (sheetDetail?.parentVisit === detail.parentVisit) {
+      detail.returnScroll = sheetDetail.returnScroll;
+      detail.returnAction = sheetDetail.returnAction;
+    } else {
+      detail.returnScroll = sheetDetail?.id === detail.parentVisit ? sheet.scrollTop : 0;
+    }
+  }
+  const back = nested
+    ? `<button type="button" class="sheet-back icon-button" data-action="back-to-visit" aria-label="Back to morning">${icon('back', 20)}</button>`
+    : '';
   const close = `<button class="close-btn icon-button" data-action="close" aria-label="Close">${icon('close', 19)}</button>`;
   const toolbar = isVisit
     ? `<div class="visit-toolbar"><button type="button" class="visit-grip" data-action="resize-visit" aria-label="Expand morning" aria-expanded="false"></button>${close}</div>`
     : '<div class="sheet-handle"></div>';
-  const markup = `${toolbar}<div class="sheet-head"><div>${
+  const markup = `${toolbar}<div class="sheet-head${nested ? ' nested-head' : ''}">${back}<div>${
     kicker ? `<span class="eyebrow">${h(kicker)}</span>` : ''
   }<h2 id="sheet-title" tabindex="-1">${
     h(title)
-  }</h2></div>${isVisit ? '' : close}</div>${body}<p class="sheet-status" role="status" aria-live="polite"></p>`;
-  const sameDetail = sheet.open && detail && sheetDetail?.type === detail.type && sheetDetail.id === detail.id;
+  }</h2>${isVisit ? `<p class="info-line">${icon('calendar', 15)} ${fullDate(detail.date)}</p>` : ''}</div>${isVisit ? postmark() : close}</div>${body}<p class="sheet-status" role="status" aria-live="polite"></p>`;
+  const sameDetail = sheet.open && detail?.type && sheetDetail?.type === detail.type && sheetDetail.id === detail.id;
   if (sameDetail && markup === lastSheetMarkup) return;
   const scrollTop = sameDetail ? sheet.scrollTop : 0;
   const focusedAction = sameDetail ? document.activeElement?.dataset.action : null;
@@ -406,6 +421,23 @@ function openSheet(title, body, kicker = '', detail = null) {
     .find(button => button.dataset.action === focusedAction);
   (nextFocus || panel.querySelector('#sheet-title')).focus({ preventScroll: true });
 }
+function backToVisit() {
+  const context = sheetDetail;
+  if (!context?.parentVisit || !visit(context.parentVisit)) {
+    sheet.close();
+    notify('This morning is no longer in your history.');
+    return;
+  }
+  openVisit(context.parentVisit);
+  sheet.scrollTop = context.returnScroll;
+  panel.querySelector(`[data-action="${context.returnAction}"]`)?.focus({ preventScroll: true });
+}
+sheet.addEventListener('cancel', event => {
+  if (sheetDetail?.parentVisit) {
+    event.preventDefault();
+    backToVisit();
+  }
+});
 let noticeTimer;
 function notify(text) {
   const box = sheet.open ? panel.querySelector('.sheet-status') : document.querySelector('#notice');
@@ -439,9 +471,7 @@ const submit = (label) =>
 const days = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 function visitPicture(v) {
   const photos = v.photos || [];
-  if (!photos.length) {
-    return `<div class="visit-print" aria-hidden="true"><img class="visit-scene" src="./assets/village-cafe.webp" alt="">${postmark()}</div>`;
-  }
+  if (!photos.length) return '';
   const index = Math.max(0, photos.findIndex(photo => photo.id === selectedPhotoId));
   const photo = photos[index];
   const turn = (direction, adjacent) => `<button type="button" class="icon-button photo-turn" data-action="${direction.toLowerCase()}-photo"
@@ -492,20 +522,19 @@ function openVisit(id) {
   const controls = v.deleting
     ? `<p>Deletion has started for this morning.</p>${action('delete-visit', 'Finish deletion', 'secondary', id)}`
     : `<div class="actions">${action('note', v.notes[state.user.role] ? 'Edit your note' : 'Add a note', 'secondary', id)}${
-      action('add-photo', 'Add a photo', 'secondary', id)
+      action('add-photo', 'Add photos', 'secondary', id)
     }${action('edit-visit', 'Edit morning', 'text-link', id)}</div>`;
   openSheet(
     placeName(v),
-    `${visitPicture(v)}
-    <p class="info-line">${icon('calendar', 16)} ${fullDate(v.date)}</p>${notes}${controls}${
+    `${visitPicture(v)}${notes}${controls}${
       c
-        ? `<div class="divider"></div>${
+        ? `<div class="visit-history-link">${
           action('cafe-history', 'All mornings at ' + h(c.name) + ' ' + icon('right', 14), 'text-link', c.id)
-        }`
+        }</div>`
         : ''
     }`,
     state.mode === 'demo' ? 'Fictional demo morning' : '',
-    { type: 'visit', id },
+    { type: 'visit', id, date: v.date },
   );
   loadVisitPicture(id);
 }
@@ -513,12 +542,12 @@ function photoForm(id) {
   if (!state.online) { notify('Connect to add a photo.'); return; }
   const v = visit(id);
   if (!v) return;
-  openSheet('Add a photo', `<form data-form="photo" data-id="${h(id)}">
-    <label>Choose a photo<input type="file" name="photo" accept="image/*" required></label>
+  openSheet('Add photos', `<form data-form="photo" data-id="${h(id)}">
+    <label>Choose photos<input type="file" name="photo" accept="image/*" multiple required></label>
+    <div class="photo-previews"></div>
     <p class="photo-preparing" role="status"></p>
-    <img class="photo-preview" hidden alt="Photo you chose for this morning">
-    ${errorsHtml}<button type="submit" class="primary full" disabled>Save photo ${icon('right', 16)}</button>
-    </form>${action('visit', 'Back to morning', 'text-link', id)}`, placeName(v));
+    ${errorsHtml}<button type="submit" class="primary full" disabled><span>Save photos</span> ${icon('right', 16)}</button>
+    </form>`, placeName(v), { parentVisit: id, returnAction: 'add-photo' });
 }
 function turnPhoto(photoId) {
   if (sheetDetail?.type !== 'visit') return;
@@ -529,31 +558,41 @@ function turnPhoto(photoId) {
   }
 }
 async function previewChosenPhoto(input) {
-  const form = input.form, file = input.files[0], image = form.querySelector('.photo-preview');
-  const draft = { id: crypto.randomUUID(), blob: null };
+  const form = input.form, files = Array.from(input.files), owner = oldUser;
+  const draft = { photos: [], saved: 0, ready: false };
   photoDrafts.set(form, draft);
-  clearPanelPhoto();
-  image.hidden = true;
-  image.removeAttribute('src');
+  const current = () => photoDrafts.get(form) === draft && form.isConnected && sheet.open && oldUser === owner;
+  const previews = form.querySelector('.photo-previews');
+  previews.replaceChildren();
   const submitButton = form.querySelector('[type="submit"]'), status = form.querySelector('[role="status"]');
   submitButton.disabled = true;
+  const saveLabel = submitButton.querySelector('span');
+  saveLabel.textContent = files.length > 1 ? `Save ${files.length} photos` : 'Save photo';
   form.querySelector('.form-error').textContent = '';
-  status.textContent = file ? 'Preparing photo…' : '';
-  if (!file) return;
-  const owner = oldUser;
-  try {
-    const blob = await preparePhoto(file);
-    if (photoDrafts.get(form) !== draft || !form.isConnected || !sheet.open || oldUser !== owner) return;
-    draft.blob = blob;
-    displayPhoto(image, blob);
-    status.textContent = '';
-    submitButton.disabled = false;
-  } catch (error) {
-    if (photoDrafts.get(form) === draft && form.isConnected) {
+  status.textContent = '';
+  for (const [index, file] of files.entries()) {
+    status.textContent = files.length === 1 ? 'Preparing photo…' : `Preparing photo ${index + 1} of ${files.length}…`;
+    try {
+      const blob = await preparePhoto(file);
+      if (!current()) return;
+      draft.photos.push({ id: crypto.randomUUID(), blob });
+      const thumbnail = new Image();
+      thumbnail.alt = `Selected photo ${index + 1}`;
+      const url = URL.createObjectURL(blob);
+      thumbnail.src = url;
+      previews.append(thumbnail);
+      thumbnail.decode().catch(() => {}).finally(() => URL.revokeObjectURL(url));
+    } catch (error) {
+      if (!current()) return;
+      const which = files.length > 1 ? `Photo ${index + 1} of ${files.length}. ` : '';
+      form.querySelector('.form-error').textContent = which + (error.message || 'Couldn’t open this photo.');
       status.textContent = '';
-      form.querySelector('.form-error').textContent = error.message || 'Couldn’t open this photo.';
+      return;
     }
   }
+  draft.ready = files.length > 0;
+  status.textContent = '';
+  submitButton.disabled = !draft.ready;
 }
 function visitForm(v, p) {
   const id = v?.id || '', linked = v?.planId || p?.id || '', day = v?.date || p?.date || todayNY();
@@ -583,7 +622,7 @@ function visitForm(v, p) {
     }> Feature on the gift screen</label>${submit('Save morning')}</form>${
       v ? `<div class="sheet-footer">${action('delete-visit', 'Delete morning', 'text-link', id)}</div>` : ''
     }`,
-    'Our mornings',
+    'Our mornings', v ? { parentVisit: id, returnAction: 'edit-visit' } : null,
   );
 }
 function morningDateInput(date) {
@@ -671,9 +710,9 @@ function pickSheet(type, selected = '', rid = '', draftDate = '') {
   openSheet(
     single ? single.name : title,
     `<form data-form="plan" data-id="${h(rid)}">${morningDateInput(date)}${choice}
-    ${action('add-from-picker', icon('plus', 16) + ' Add a new café', 'secondary picker-add')}
     ${submit(rid ? 'Save changes' : 'Save our plan')}</form>
-    <div class="sheet-footer" ${single || selected ? '' : 'hidden'}>${action('edit-picker-cafe', 'Edit selected café', 'text-link')}</div>`,
+    <div class="picker-tools">${action('add-from-picker', icon('plus', 15) + ' Add a new café', 'text-link')}
+    <span ${single || selected ? '' : 'hidden'}>${action('edit-picker-cafe', 'Edit selected café', 'text-link')}</span></div>`,
     single ? title : '',
   );
 }
@@ -791,7 +830,7 @@ const handlers = {
       <p>This permanently deletes the morning, its notes and its photos for both of you.</p>
       ${v.featured ? '<p>This is the memory chosen for the gift opening.</p>' : ''}
       <form data-form="delete-visit" data-id="${h(v.id)}" data-date="${h(v.date)}" data-place="${h(v.place)}">
-        ${submit('Delete morning')}</form>${action('visit', 'Back to morning', 'text-link', id)}`);
+        ${submit('Delete morning')}</form>`, '', { parentVisit: id, returnAction: 'delete-visit' });
   },
   'cancel-plan': id => {
     const p = plan(id);
@@ -814,6 +853,7 @@ const handlers = {
     notify('Café restored.');
   },
   'close': () => sheet.close(),
+  'back-to-visit': backToVisit,
   'nav': (id) => {
     view.automaticDate = true;
     if (id === 'places') view.date = todayNY();
@@ -830,12 +870,16 @@ const handlers = {
     const v = visit(sheetDetail?.id);
     if (!v?.photos?.some(p => p.id === photoId && p.userId === state.user.id)) return;
     openSheet('Remove this photo?', `<p>This removes the photo from this morning for both of you.</p>
-      <form data-form="remove-photo" data-id="${h(v.id)}" data-photo="${h(photoId)}">${submit('Remove photo')}</form>
-      ${action('visit', 'Keep photo', 'text-link', v.id)}`, placeName(v));
+      <form data-form="remove-photo" data-id="${h(v.id)}" data-photo="${h(photoId)}">${submit('Remove photo')}</form>`,
+      placeName(v), { parentVisit: v.id, returnAction: 'remove-photo' });
   },
   'new-visit': () => visitForm(),
   'save-plan': (id) => visitForm(null, plan(id)),
-  'edit-visit': (id) => visitForm(visit(id)),
+  'edit-visit': id => {
+    const v = visit(id);
+    if (v) visitForm(v);
+    else sheet.close();
+  },
   'cafe': openCafe,
   'add-cafe': () => cafeForm(''),
   'edit-cafe': (id) => cafeForm(id),
@@ -859,16 +903,19 @@ const handlers = {
     render();
     document.querySelector('#shared-plan')?.scrollIntoView({ block: 'center' });
   },
-  'note': (id) =>
+  'note': id => {
+    const v = visit(id);
+    if (!v) { sheet.close(); return; }
     openSheet(
       'Your note',
       `<form data-form="note" data-id="${h(id)}"><label>${
-        h(placeName(visit(id)))
+        h(placeName(v))
       }<textarea name="note" rows="3" maxlength="500">${
-        h(visit(id).notes[state.user.role])
+        h(v.notes[state.user.role])
       }</textarea></label>${submit('Save note')}</form>`,
-      'Our mornings',
-    ),
+      'Our mornings', { parentVisit: id, returnAction: 'note' },
+    );
+  },
   'role': async (id) => {
     await store.switchRole(id);
     settings();
@@ -956,7 +1003,7 @@ document.addEventListener('change', (e) => {
     );
   }
   if (el.name === 'cafeId' && el.closest('[data-form="plan"]')) {
-    panel.querySelector('.sheet-footer').hidden = false;
+    panel.querySelector('.picker-tools > span').hidden = false;
   }
 });
 async function handleForm(form, values) {
@@ -973,17 +1020,28 @@ async function handleForm(form, values) {
     }
     case 'photo': {
       const draft = photoDrafts.get(form), owner = oldUser;
-      if (!draft?.blob) throw Error('Choose a photo first.');
+      if (!draft?.ready) throw Error('Choose your photos first.');
+      const total = draft.photos.length, status = form.querySelector('.photo-preparing');
+      const current = () => oldUser === owner && form.isConnected && sheet.open;
+      form.querySelector('.form-error').textContent = '';
       form.elements.photo.disabled = true;
       try {
-        await store.addPhoto(id, draft.blob, draft.id);
+        while (draft.saved < total && current()) {
+          const photo = draft.photos[draft.saved];
+          status.textContent = total === 1 ? 'Saving photo…' : `Saving photo ${draft.saved + 1} of ${total}…`;
+          await store.addPhoto(id, photo.blob, photo.id);
+          draft.saved++;
+        }
+      } catch (error) {
+        status.textContent = total > 1 ? `${draft.saved} of ${total} confirmed saved. Tap Save to retry.` : '';
+        throw error;
       } finally {
         form.elements.photo.disabled = false;
       }
-      if (oldUser === owner && form.isConnected && sheet.open) {
-        selectedPhotoId = draft.id;
+      if (current()) {
+        selectedPhotoId = draft.photos[total - 1].id;
         openVisit(id);
-        notify('Photo saved.');
+        notify(total === 1 ? 'Photo saved.' : `${total} photos saved.`);
       }
       break;
     }
@@ -1053,6 +1111,7 @@ async function handleForm(form, values) {
       break;
     }
     case 'visit': {
+      const owner = oldUser;
       const custom = values.cafeId === 'elsewhere';
       const saved = await store.saveVisit({
         id: id || undefined,
@@ -1063,6 +1122,7 @@ async function handleForm(form, values) {
         note: values.note,
         featured: values.featured === 'on',
       });
+      if (owner !== oldUser || !form.isConnected || !sheet.open) break;
       if (view.page === 'today') selectMorning(values.date);
       render();
       if (saved && visit(saved)) openVisit(saved);
@@ -1071,12 +1131,14 @@ async function handleForm(form, values) {
       break;
     }
     case 'note': {
+      const owner = oldUser;
       const note = values.note.trim();
       if (note === (visit(id)?.notes[state.user.role] || '')) {
         openVisit(id);
         break;
       }
       await store.saveNote(id, note);
+      if (owner !== oldUser || !form.isConnected || !sheet.open) break;
       openVisit(id);
       notify(note ? 'Note saved.' : 'Note removed.');
       break;
