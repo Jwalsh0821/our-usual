@@ -133,6 +133,7 @@ button:focus:not(:focus-visible), main:focus, #sheet-title:focus {
 #header {
   background: var(--wine);
   color: #fff7e9;
+  padding-top: env(safe-area-inset-top, 0px);
   border-bottom: 4px double #be928b;
 }
 .header-inner {
@@ -858,7 +859,6 @@ dialog {
 }
 dialog::backdrop {
   background: #2e20286b;
-  backdrop-filter: blur(3px);
 }
 dialog[open] {
   animation: appear 0.15s ease-out;
@@ -1260,11 +1260,14 @@ p.form-error {
   }
 }
 @media (max-width: 660px) {
+  :root {
+    --phone-header-height: 62px;
+  }
   #header {
-    border-bottom-width: 3px;
+    border-bottom: 1px solid var(--wine-deep);
   }
   .header-inner {
-    min-height: 62px;
+    min-height: var(--phone-header-height);
     padding: 0 17px;
   }
   .brand span {
@@ -1640,8 +1643,8 @@ p.form-error {
   main {
     padding-top: 17px;
   }
-  .header-inner {
-    min-height: 55px;
+  :root {
+    --phone-header-height: 55px;
   }
   .greeting h1 {
     font-size: 2.75rem;
@@ -1703,6 +1706,16 @@ p.form-error {
   .choice {
     min-height: 66px;
     padding-block: 8px;
+  }
+}
+@media (display-mode: standalone) and (max-width: 660px) and (min-height: 560px) {
+  :root {
+    scroll-padding-top: calc(env(safe-area-inset-top, 0px) + var(--phone-header-height) + 8px);
+  }
+  #header {
+    position: sticky;
+    top: 0;
+    z-index: 3;
   }
 }
 @media (max-width: 660px) {
