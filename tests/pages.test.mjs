@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -34,4 +35,11 @@ test('the local demo builds without credentials and a private release requires b
   const published = await readFile(join(output, 'app/config.js'), 'utf8');
   assert.match(published, /sb_publishable_example/);
   assert.match(published, /"vapidPublicKey": ""/);
+  const artwork = await readFile(join(output, 'assets/icon-180.png'));
+  const revision = createHash('sha256').update(artwork).digest('hex').slice(0, 12);
+  const touchIcon = `assets/icon-180-${revision}.png`;
+  const html = await readFile(join(output, 'index.html'), 'utf8');
+  assert.ok(html.includes(`rel="apple-touch-icon" sizes="180x180" href="./${touchIcon}"`));
+  assert.deepEqual(await readFile(join(output, touchIcon)), artwork);
+  assert.ok((await readFile(join(output, 'sw.js'), 'utf8')).includes('./' + touchIcon));
 });

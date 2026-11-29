@@ -68,6 +68,14 @@ def inventory(require_live=False):
     config = public_config(require_live)
     if config:
         files["app/config.js"] = config
+    # Home Screen icons can outlive the page cache. Give each artwork revision
+    # a distinct URL while keeping the original available to older installs.
+    touch_icon = "assets/icon-180.png"
+    artwork = files[touch_icon]
+    revision = hashlib.sha256(artwork).hexdigest()[:12]
+    revised_icon = f"assets/icon-180-{revision}.png"
+    files[revised_icon] = artwork
+    files["index.html"] = files["index.html"].replace(touch_icon.encode(), revised_icon.encode())
     if "sw.js" in files:
         checksum = hashlib.sha256()
         for name, data in sorted(files.items()):
