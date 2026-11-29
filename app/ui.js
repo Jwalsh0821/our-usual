@@ -1,4 +1,4 @@
-import { cafeSearchUrl, openingTime, shareNudge, store, todayNY } from './store.js';
+import { cafeSearchUrl, greetingNY, nextMorningNY, openingTime, shareNudge, store, todayNY } from './store.js';
 import { icon, postmark, stamp, sunburst } from './graphics.js';
 
 const dateFormat = (day, opts) =>
@@ -15,7 +15,6 @@ const state = store.state;
 const cafe = (id) => state.cafes.find((c) => c.id === id);
 const visit = (id) => state.visits.find((v) => v.id === id);
 const plan = (id) => state.plans.find((p) => p.id === id);
-const selectedPlan = (day) => state.plans.find((p) => p.date === day);
 const placeName = (v) => v?.place || cafe(v?.cafeId)?.name || 'A morning together';
 function hours(c, day, unknown = 'Opening time unknown') {
   const time = openingTime(c, day);
@@ -45,7 +44,7 @@ function cardNote(v) {
   const author = Object.keys(v.notes).find((role) => role !== own && v.notes[role]) || own;
   return { text: v.notes[author], signature: state.memberNames?.[author] };
 }
-const brand = `<span class="brand">${icon('cup', 31)}<span>Our Usual</span></span>`;
+const brand = '<span class="brand"><img src="./assets/bear-postmark.svg" width="39" height="39" alt=""><span>Our Usual</span></span>';
 const view = { page: 'today', date: todayNY(), automaticDate: true, giftFirst: false, cafeId: null, month: '' };
 function selectMorning(day) {
   view.date = day;
@@ -56,6 +55,8 @@ let oldUser = '', pendingEmail = '', shareText = '', pickerContext = null, lastF
 const main = document.querySelector('#main'),
   sheet = document.querySelector('#sheet'),
   panel = document.querySelector('#sheet-content');
+const pageStatus = document.createElement('div');
+let lastStatus = '', sheetDetail = null, lastSheetMarkup = '';
 function navs() {
   return [['today', 'sun', 'Today'], ['mornings', 'book', 'Our mornings'], ['places', 'pin', 'Places']].map((
     [key, mark, name],
@@ -105,13 +106,14 @@ function featuredCard(v) {
       </div>
     </div></article>`;
 }
-function choice(type, cafes) {
+function choice(type, cafes, showSuggestion) {
   const usual = type === 'usual';
   const c = cafes[0];
   let detail = c ? c.name : 'Add a café you have in mind';
   if (cafes.length > 1) detail = usual ? 'Choose a familiar café' : 'Choose from ' + cafes.length + ' cafés';
   if (!c && usual) detail = 'Choose a favorite café';
-  const opens = cafes.length === 1 ? hours(c, view.date, '') : '';
+  if (c && !showSuggestion) detail = usual ? 'Choose a favorite café' : 'Choose a café to try';
+  const opens = showSuggestion && cafes.length === 1 ? hours(c, view.date, '') : '';
   return `<button class="choice ${usual ? 'rose' : 'sage'}" data-action="pick" data-id="${type}">${
     stamp(usual ? 'coffee' : 'map')
   }<span class="choice-copy"><strong>${usual ? 'Our usual' : 'Somewhere new'}</strong><span>${
@@ -141,13 +143,6 @@ function visitCard(v, i = 0) {
 function savedPlanVisit(p) {
   return state.visits.find((v) => v.planId === p.id) || state.visits.find((v) => v.date === p.date);
 }
-function completedCard(v) {
-  return `<div class="plan-card" id="shared-plan"><span class="eyebrow">${
-    icon('check', 14)
-  } Morning saved</span><div class="plan-name"><h3>${h(placeName(v))}</h3></div><p>${
-    fullDate(v.date)
-  }</p><div class="actions">${action('visit', 'Open saved morning', 'primary', v.id)}</div></div>`;
-}
 function planCard(p) {
   const c = cafe(p.cafeId), active = p.date === todayNY();
   return `<div class="plan-card" id="shared-plan"><div class="plan-name"><h3>${
@@ -166,49 +161,47 @@ function planCard(p) {
   }</div></div>`;
 }
 function morningPlanner(p, completed, remaining, now) {
-  let title = view.giftFirst || view.date !== now ? 'Pick our next morning?' : 'Where to this morning?';
+  let title = view.giftFirst ? 'Pick our next morning?' : view.automaticDate && view.date === now ? 'Where to this morning?' : 'Choose a café';
   if (completed) title = 'Our saved morning';
   else if (p) title = p.date === now ? 'Today’s plan' : (p.date > now ? 'Our next morning' : 'An earlier plan');
-  const content = completed ? completedCard(completed) : p ? planCard(p) :
-    `<div class="choices">${choice('usual', state.cafes.filter(c => c.usual))}${choice('new', state.cafes.filter(c => !c.usual))}</div>`;
+  const content = completed ? `<div id="shared-plan">${featuredCard(completed)}</div>` : p ? planCard(p) :
+    `<div class="choices">${choice('usual', state.cafes.filter(c => c.usual), view.automaticDate)}${choice('new', state.cafes.filter(c => !c.usual), view.automaticDate)}</div>`;
   const links = (plans) => plans.map(other => action('view-plan',
     `${h(shortDate(other.date))} · ${h(cafe(other.cafeId)?.name)} ${icon('chevron', 12)}`, 'mini-plan', other.id)).join('');
   const future = remaining.filter(other => other.date >= now);
   const past = remaining.filter(other => other.date < now);
   return `<section class="pick-section"><div class="section-head"><h2>${title}</h2>${dateChoice()}</div>
     ${content}
-    ${future.length ? `<div class="other-plans"><span>Also planned</span>${links(future)}</div>` : ''}
+    ${future.length ? `<details class="earlier-plans"><summary>Other planned mornings</summary><div class="other-plans">${links(future)}</div></details>` : ''}
     ${past.length ? `<details class="earlier-plans"><summary>Earlier plans</summary><div class="other-plans">${links(past)}</div></details>` : ''}
   </section>`;
 }
 function today() {
-  const now = todayNY();
+  const instant = new Date();
+  const now = todayNY(instant);
+  const greeting = greetingNY(instant);
   const member = state.memberNames?.[state.user.role];
   const christmas = now.endsWith('-12-25');
-  const salutation = christmas ? 'Merry Christmas,' : 'Morning,';
+  const salutation = christmas ? 'Merry Christmas,' : greeting + ',';
   const lead = member ? salutation : (christmas ? 'Merry' : 'Good');
-  const ending = member || (christmas ? 'Christmas' : 'morning');
+  const ending = member || (christmas ? 'Christmas' : greeting.toLowerCase());
   const openPlans = state.plans.filter(p => !savedPlanVisit(p)).sort((a, b) => a.date.localeCompare(b.date));
-  if (view.automaticDate) view.date = openPlans.find(p => p.date >= now)?.date || now;
-  const p = selectedPlan(view.date);
-  const completed = (p && savedPlanVisit(p)) || state.visits.find(v => v.date === view.date);
+  if (view.automaticDate) view.date = openPlans.find(p => p.date >= now)?.date || nextMorningNY(instant);
+  const p = openPlans.find(plan => plan.date === view.date);
+  const completed = state.visits.find(v => v.date === view.date);
   const featured = state.visits.find(v => v.featured) || state.visits[0];
   const planner = morningPlanner(p, completed, openPlans.filter(other => other.date !== view.date), now);
-  const memory = featured ? featuredCard(featured) : '';
+  const memory = view.giftFirst && featured && featured.id !== completed?.id ? featuredCard(featured) : '';
   return `<div class="greeting"><div><div class="eyebrow date-line"><span></span>${
     h(dateFormat(now, { weekday: 'long', month: 'long', day: 'numeric' }))
-  }</div><h1${christmas ? ' class="christmas-greeting"' : ''}>${lead} <span><em>${h(ending)}.</em> ${sunburst()}</span></h1></div><span class="locale">${
+  }</div><h1${christmas ? ' class="christmas-greeting"' : ''}>${lead} <span><em>${h(ending)}.</em> ${greeting === 'Evening' ? icon('moon', 29) : sunburst()}</span></h1></div><span class="locale">${
     icon('pin', 14)
   } West Village, NY</span></div>
-  <div class="morning-sections">${view.giftFirst ? memory + planner : planner + (featured && completed?.id === featured.id ? '' : memory)}</div>
-  <section class="recent-section"><div class="section-head"><h2>Our mornings</h2>${
+  <div class="morning-sections">${memory + planner}</div>
+  ${view.giftFirst && state.visits.length > 1 ? `<section class="recent-section"><div class="section-head"><h2>Our mornings</h2>${
     action('nav', `View all ${icon('right', 15)}`, 'text-link', 'mornings')
   }</div>
-  ${
-    state.visits.length
-      ? `<div class="recent-grid">${state.visits.slice(0, 3).map(visitCard).join('')}</div>`
-      : action('new-visit', 'Save a past morning', 'secondary')
-  }</section>`;
+  <div class="recent-grid">${state.visits.filter(v => v.id !== featured?.id).slice(0, 3).map(visitCard).join('')}</div></section>` : ''}`;
 }
 function mornings() {
   const matchesMonth = (v) => !view.month || v.date.startsWith(view.month);
@@ -306,17 +299,28 @@ function render() {
     ? `<p class="status-ribbon">${icon('wifi', 16)} Offline reading · Reconnect to make changes.</p>`
     : '';
   const errors = state.error ? `<p class="status-ribbon" role="alert">${h(state.error)}</p>` : '';
-  const html = offline + errors +
-    (!state.user
+  const status = offline + errors;
+  if (lastStatus !== status) {
+    pageStatus.innerHTML = status;
+    lastStatus = status;
+  }
+  const html = !state.user
       ? login()
       : view.page === 'mornings'
       ? mornings()
       : view.page === 'places'
       ? places()
-      : today());
+      : today();
   if (lastMarkup !== html) {
     main.innerHTML = html;
+    main.prepend(pageStatus);
     lastMarkup = html;
+  }
+  if (sheet.open && sheetDetail) {
+    const { type, id } = sheetDetail;
+    const record = type === 'visit' ? visit(id) : cafe(id);
+    if (record) handlers[type](id);
+    else sheet.close();
   }
   main.removeAttribute('aria-busy');
 }
@@ -332,20 +336,29 @@ function go(page, filter = null) {
   window.scrollTo({ top: 0 });
   main.focus({ preventScroll: true });
 }
-function openSheet(title, body, kicker = '') {
-  if (!sheet.open) {
-    lastFocus = document.activeElement;
-    sheet.showModal();
-  }
-  panel.innerHTML = `<div class="sheet-handle"></div><div class="sheet-head"><div>${
+function openSheet(title, body, kicker = '', detail = null) {
+  const markup = `<div class="sheet-handle"></div><div class="sheet-head"><div>${
     kicker ? `<span class="eyebrow">${h(kicker)}</span>` : ''
   }<h2 id="sheet-title" tabindex="-1">${
     h(title)
   }</h2></div><button class="close-btn icon-button" data-action="close" aria-label="Close">${
     icon('close', 19)
   }</button></div>${body}<p class="sheet-status" role="status" aria-live="polite"></p>`;
-  sheet.scrollTop = 0;
-  panel.querySelector('#sheet-title').focus({ preventScroll: true });
+  const sameDetail = sheet.open && detail && sheetDetail?.type === detail.type && sheetDetail.id === detail.id;
+  if (sameDetail && markup === lastSheetMarkup) return;
+  const scrollTop = sameDetail ? sheet.scrollTop : 0;
+  const focusedAction = sameDetail ? document.activeElement?.dataset.action : null;
+  if (!sheet.open) {
+    lastFocus = document.activeElement;
+    sheet.showModal();
+  }
+  sheetDetail = detail;
+  lastSheetMarkup = detail ? markup : '';
+  panel.innerHTML = markup;
+  sheet.scrollTop = scrollTop;
+  const nextFocus = focusedAction && [...panel.querySelectorAll('[data-action]')]
+    .find(button => button.dataset.action === focusedAction);
+  (nextFocus || panel.querySelector('#sheet-title')).focus({ preventScroll: true });
 }
 let noticeTimer;
 function notify(text) {
@@ -356,6 +369,8 @@ function notify(text) {
 }
 sheet.addEventListener('close', () => {
   if (sheet.open) return;
+  sheetDetail = null;
+  lastSheetMarkup = '';
   panel.innerHTML = '';
   if (lastFocus?.isConnected) lastFocus.focus({ preventScroll: true });
 });
@@ -381,7 +396,8 @@ function openVisit(id) {
   ).join('');
   openSheet(
     placeName(v),
-    `<p class="info-line">${icon('calendar', 16)} ${fullDate(v.date)}</p>${notes}<div class="actions">${
+    `<div class="visit-print" aria-hidden="true"><img class="visit-scene" src="./assets/village-cafe.webp" alt="">${postmark()}</div>
+    <p class="info-line">${icon('calendar', 16)} ${fullDate(v.date)}</p>${notes}<div class="actions">${
       action('note', v.notes[state.user.role] ? 'Edit your note' : 'Add a note', 'secondary', id)
     }${action('edit-visit', 'Edit morning', 'secondary', id)}</div>${
       c
@@ -391,6 +407,7 @@ function openVisit(id) {
         : ''
     }`,
     state.mode === 'demo' ? 'Fictional demo morning' : 'A saved morning',
+    { type: 'visit', id },
   );
 }
 function visitForm(v, p) {
@@ -416,7 +433,7 @@ function visitForm(v, p) {
       h(v?.notes[state.user.role])
     }</textarea></label><label class="check-row"><input type="checkbox" name="featured" ${
       v?.featured || (!v && !state.visits.length) ? 'checked' : ''
-    }> Pin to the first screen</label>${submit('Save morning')}</form>`,
+    }> Feature on the gift screen</label>${submit('Save morning')}</form>`,
     'Our mornings',
   );
 }
@@ -463,10 +480,14 @@ function openCafe(id) {
       action('cafe-history', 'View mornings here ' + icon('right', 16), 'text-link', id)
     }`,
     c.usual ? 'Our usual' : 'Our places',
+    { type: 'cafe', id },
   );
 }
 function pickSheet(type, selected = '', rid = '', draftDate = '') {
-  const pid = rid && plan(rid), date = draftDate || pid?.date || view.date;
+  const pid = rid && plan(rid);
+  const preferredDate = draftDate || pid?.date || view.date;
+  const today = todayNY();
+  const date = preferredDate < today ? today : preferredDate;
   const options = state.cafes.filter((c) => {
     if (type === 'usual') return c.usual;
     if (type === 'new') return !c.usual;
@@ -500,12 +521,13 @@ function pickSheet(type, selected = '', rid = '', draftDate = '') {
 function settings() {
   const demo = state.mode === 'demo', status = store.pushStatus();
   const copy = {
-    enabled: 'Nudges are on for this device.',
-    available: 'Allow a nudge from each other during a morning.',
-    demo: 'In the demo, you can try the Messages fallback.',
-    unsupported:
-      'On a compatible iPhone, add the app to your Home Screen and open it there. You can always use Messages.',
-    blocked: 'Notifications are off in your device settings. Messages is still available.',
+    enabled: 'This phone can receive nudges from your partner.',
+    available: 'Turn on notifications to receive nudges from your partner on this phone.',
+    demo: 'Try a nudge to share a message in the demo.',
+    install: 'To receive nudges on iPhone, add Our Usual to your Home Screen and open it there.',
+    unconfigured: 'Push notifications haven’t been set up for this app. You can use Messages.',
+    unsupported: 'This browser can’t receive push notifications. You can use Messages.',
+    blocked: 'To receive nudges, allow notifications for Our Usual in your device settings.',
   };
   openSheet(
     'Settings',
@@ -571,11 +593,15 @@ async function sendNudge(id, kind) {
   const result = await store.nudge(id, kind);
   if (oldUser !== identity) return;
   shareText = result.text;
+  const notSent = result.status === 'unavailable' || result.status === 'failed';
+  const accepted = result.status === 'sent' || result.status === 'already_sent';
+  const share = action('share', icon('send', 16) + ' Share via Messages', accepted ? 'secondary' : 'primary');
+  const done = action('close', 'Done', accepted ? 'primary' : 'secondary');
   openSheet(
-    'Morning nudge',
+    notSent ? 'Nudge wasn’t sent' : 'Morning nudge',
     `<p role="status">${h(result.message)}</p><p class="message-draft">“${h(result.text)}”</p>${
-      action('share', icon('send', 16) + ' Share via Messages', 'primary')
-    }${action('close', 'Done', 'secondary')}`,
+      accepted ? done + share : share + done
+    }`,
   );
 }
 const handlers = {
@@ -751,6 +777,7 @@ async function handleForm(form, values) {
         note: values.note,
         featured: values.featured === 'on',
       });
+      if (view.page === 'today') selectMorning(values.date);
       render();
       if (saved && visit(saved)) openVisit(saved);
       else sheet.close();
@@ -813,18 +840,21 @@ window.addEventListener('popstate', () => {
   render();
   followDeepLink();
 });
-let lastToday = todayNY();
+let lastToday = todayNY(), lastGreeting = greetingNY();
 function refreshDay() {
   const next = todayNY();
   if (lastToday !== next) {
-    if (view.date === lastToday) view.date = next;
+    if (view.date === lastToday) view.automaticDate = true;
     view.giftFirst = false;
-    view.automaticDate = true;
   }
   lastToday = next;
+  lastGreeting = greetingNY();
   if (state.user) render();
 }
 window.addEventListener('pageshow', refreshDay);
+window.setInterval(() => {
+  if (!document.hidden && (todayNY() !== lastToday || greetingNY() !== lastGreeting)) refreshDay();
+}, 60000);
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
     if (!sheet.open) view.giftFirst = false;
