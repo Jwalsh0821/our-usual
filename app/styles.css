@@ -465,6 +465,29 @@ main {
   margin: 0;
   min-width: 0;
 }
+.everyday-home {
+  grid-template-columns: minmax(230px, .8fr) minmax(0, 1.2fr);
+  gap: clamp(18px, 3vw, 38px);
+}
+.neighborhood-print {
+  position: relative;
+  overflow: hidden;
+  min-height: 200px;
+  border: 1px solid #baaa8e;
+  border-radius: 6px;
+  background: #eee4cf;
+}
+.neighborhood-print img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 55%;
+}
+.everyday-home .choices {
+  grid-template-columns: 1fr;
+}
 .choice-hours, .plan-hours {
   display: flex;
   align-items: center;
@@ -601,7 +624,7 @@ main {
 }
 .recent-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
   gap: 12px;
 }
 .archive-row {
@@ -806,6 +829,18 @@ main {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
+}
+.removed-places {
+  border-top: 1px solid var(--line);
+  margin-top: 20px;
+  padding-top: 12px;
+}
+.removed-places summary {
+  padding: 8px 0;
+  cursor: pointer;
+}
+.removed-places .text-link {
+  display: flex;
 }
 .cafe-tile {
   border: 1px solid var(--line);
@@ -1116,6 +1151,33 @@ textarea {
 .sheet-footer {
   display: flex;
   justify-content: space-between;
+}
+.picker-add {
+  width: 100%;
+  margin-bottom: 12px;
+}
+.saved-picks {
+  margin-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.saved-picks summary {
+  padding: 13px 0;
+  color: var(--wine);
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.saved-pick {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 3px;
+  border-top: 1px solid var(--line);
+  font-weight: 600;
+  text-align: left;
 }
 .hours-details {
   margin-bottom: 15px;
@@ -1752,8 +1814,16 @@ p.form-error {
   }
 }
 @media (max-width: 660px) {
-  .recent-section {
-    display: none;
+  .everyday-home {
+    grid-template-columns: 1fr;
+    gap: 18px;
+  }
+  .neighborhood-print {
+    min-height: 0;
+    height: clamp(96px, 18svh, 164px);
+  }
+  .neighborhood-print img {
+    object-position: center 60%;
   }
   .card-meta .eyebrow, .date-line {
     font-size: 0.62rem;

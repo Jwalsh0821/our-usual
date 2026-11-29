@@ -7,6 +7,7 @@ const prefix = 'our-usual-shell:' + new URL(base).pathname + ':';
 const name = prefix + RELEASE;
 const urls = new Set(SHELL_FILES.map(file => new URL(file, base).href));
 const home = new URL('index.html', base).href;
+let useInstalledShellUntil = 0;
 
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
@@ -33,14 +34,28 @@ self.addEventListener('fetch', event => {
   // Only the public app shell belongs in Cache Storage. API requests pass through.
   if (!navigation && !urls.has(request.url)) return;
   event.respondWith((async () => {
+    const cached = await caches.open(name).then(cache => cache.match(navigation ? home : request.url)).catch(() => undefined);
+    if (cached && !navigation && Date.now() < useInstalledShellUntil) return cached;
+    const controller = new AbortController();
+    // Café Wi-Fi can report online while connection attempts hang. Bound the
+    // wait only when a complete, already-installed copy is available.
+    const timer = cached ? setTimeout(() => controller.abort(), 2000) : null;
+    let response;
     try {
-      const response = await fetch(request);
-      if (response.ok || response.status < 500) return response;
+      response = await fetch(request, cached ? { signal: controller.signal } : undefined);
+      if (response.ok) {
+        if (navigation) useInstalledShellUntil = 0;
+        return response;
+      }
     } catch {
       // Read the already installed shell when the network is unavailable.
+    } finally {
+      clearTimeout(timer);
     }
-    const cached = await caches.open(name).then(cache => cache.match(navigation ? home : request.url));
-    return cached || Response.error();
+    // Reuse the installed release for its dependent modules, styles and images
+    // instead of incurring another network timeout for each of them.
+    if (cached) useInstalledShellUntil = Date.now() + 10000;
+    return cached || response || Response.error();
   })());
 });
 
