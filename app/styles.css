@@ -1786,25 +1786,22 @@ p.form-error {
     max-height: 56dvh;
   }
   .visit-grip {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 4px;
+    display: grid;
+    justify-items: center;
+    align-content: start;
+    padding: 8px 0 0;
     width: 50%;
     min-height: 44px;
-    color: var(--wine-deep);
     background: transparent;
     border: 0;
     border-radius: 6px;
-    font-size: 0.72rem;
     cursor: ns-resize;
   }
   .visit-grip::before {
     content: '';
-    width: 33px;
-    height: 4px;
-    background: #a99888;
+    width: 36px;
+    height: 5px;
+    background: #8f7d70;
     border-radius: 8px;
   }
   .visit-sheet .sheet-head {
