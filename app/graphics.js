@@ -63,5 +63,5 @@ export function stamp(type) {
     '<g fill="currentColor"><path d="m13 12 1 2 2 1-2 1-1 2-1-2-2-1 2-1Zm50 47 1 2 2 1-2 1-1 2-1-2-2-1 2-1Z"/></g></g></svg>';
 }
 export function postmark() {
-  return '<svg viewBox="0 0 118 65" class="postmark" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.25"><circle cx="34" cy="32" r="26"/><circle cx="34" cy="32" r="22.5" stroke-dasharray="1 1.6"/><path d="M24 29h15v4a7 7 0 0 1-14 0zM39 30c9-3 7 8 0 6m-17 6h22m-15-16c-3-4 4-4 1-8m5 8c-2-4 3-4 1-7"/><path d="M55 22c17-12 36 12 57-1M56 28c18-12 35 12 57-1M55 34c18-12 35 12 57-1M56 40c18-12 35 12 57-1"/></g></svg>';
+  return '<img class="postmark" src="./assets/bear-postmark.svg" width="90" height="68" alt="">';
 }

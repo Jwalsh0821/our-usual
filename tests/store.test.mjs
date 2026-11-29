@@ -34,6 +34,18 @@ test('weekday hours, unknown hours and New York dates across the spring DST chan
   assert.equal(todayNY(new Date('2026-03-09T04:00:00Z')), '2026-03-09');
 });
 
+test('a café name produces an Apple Maps search; explicit listing links are validated and preserved', async () => {
+  const name = 'Fictional Café & #3';
+  const id = await store.saveCafe({ name, mapsUrl: ' ', hours: {} });
+  const saved = store.state.cafes.find(cafe => cafe.id === id);
+  const search = new URL(saved.mapsUrl);
+  assert.equal(search.origin, 'https://maps.apple.com');
+  assert.equal(search.searchParams.get('q'), name + ', West Village, New York');
+  await store.saveCafe({ id, name, mapsUrl: 'https://maps.apple/p/example', hours: {} });
+  assert.equal(store.state.cafes.find(cafe => cafe.id === id).mapsUrl, 'https://maps.apple/p/example');
+  await assert.rejects(store.saveCafe({ name, mapsUrl: 'https://example.org/cafe' }), /Apple Maps link/);
+});
+
 test('planning, saving once, correcting a visit, and keeping separate notes', async () => {
   const date = todayNY();
   const before = store.state.visits.length;

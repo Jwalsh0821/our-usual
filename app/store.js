@@ -280,16 +280,22 @@ function rpc(method, body, token) {
   return request('/rest/v1/rpc/' + method, { method: 'POST', body, token });
 }
 
+export function cafeSearchUrl(name) {
+  const url = new URL('https://maps.apple.com/');
+  url.searchParams.set('q', name + ', West Village, New York');
+  return url.href;
+}
+
 function validateCafe(value) {
+  const name = value.name?.trim();
+  if (!name) throw Error('Give this café a name.');
   let url;
-  try { url = new URL(value.mapsUrl); } catch {}
+  try { url = new URL(value.mapsUrl?.trim() || cafeSearchUrl(name)); } catch {}
   const applePlace = url?.hostname === 'maps.apple.com' ||
     (url?.hostname === 'maps.apple' && url.pathname.startsWith('/p/') && url.pathname.length > 3);
   if (!applePlace || url.protocol !== 'https:' || url.username || url.password || url.port) {
     throw Error('Paste an Apple Maps link for this café.');
   }
-  const name = value.name?.trim();
-  if (!name) throw Error('Give this café a name.');
   const hours = {};
   for (const [day, time] of Object.entries(value.hours || {})) {
     if (!time) continue;

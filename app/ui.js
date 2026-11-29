@@ -1,4 +1,4 @@
-import { openingTime, shareNudge, store, todayNY } from './store.js';
+import { cafeSearchUrl, openingTime, shareNudge, store, todayNY } from './store.js';
 import { icon, postmark, stamp, sunburst } from './graphics.js';
 
 const dateFormat = (day, opts) =>
@@ -17,7 +17,10 @@ const visit = (id) => state.visits.find((v) => v.id === id);
 const plan = (id) => state.plans.find((p) => p.id === id);
 const selectedPlan = (day) => state.plans.find((p) => p.date === day);
 const placeName = (v) => v?.place || cafe(v?.cafeId)?.name || 'A morning together';
-const hours = (c, day) => openingTime(c, day) ? 'Opens ' + openingTime(c, day) : 'Opening time unknown';
+function hours(c, day, unknown = 'Opening time unknown') {
+  const time = openingTime(c, day);
+  return time ? 'Usually opens at ' + time : unknown;
+}
 const action = (name, label, style = 'secondary', id = '') =>
   `<button type="button" class="${style}" data-action="${name}" data-id="${h(id)}">${label}</button>`;
 const mapsLink = (c) =>
@@ -27,6 +30,8 @@ const mapsLink = (c) =>
     } ${
       state.mode === 'demo' && c.mapsUrl === 'https://maps.apple.com/?q=West%20Village%2C%20New%20York'
         ? 'Neighborhood map'
+        : c.mapsUrl === cafeSearchUrl(c.name)
+        ? 'Search Apple Maps'
         : 'Apple Maps'
     } ${icon('link', 14)}</a>`
     : '';
@@ -41,7 +46,12 @@ function cardNote(v) {
   return { text: v.notes[author], signature: state.memberNames?.[author] };
 }
 const brand = `<span class="brand">${icon('cup', 31)}<span>Our Usual</span></span>`;
-const view = { page: 'today', date: todayNY(), cafeId: null, month: '' };
+const view = { page: 'today', date: todayNY(), automaticDate: true, giftFirst: false, cafeId: null, month: '' };
+function selectMorning(day) {
+  view.date = day;
+  view.automaticDate = false;
+  view.giftFirst = false;
+}
 let oldUser = '', pendingEmail = '', shareText = '', pickerContext = null, lastFocus = null, lastMarkup = '';
 const main = document.querySelector('#main'),
   sheet = document.querySelector('#sheet'),
@@ -95,13 +105,18 @@ function featuredCard(v) {
       </div>
     </div></article>`;
 }
-function choice(type, c) {
+function choice(type, cafes) {
   const usual = type === 'usual';
+  const c = cafes[0];
+  let detail = c ? c.name : 'Add a café you have in mind';
+  if (cafes.length > 1) detail = usual ? 'Choose a familiar café' : 'Choose from ' + cafes.length + ' cafés';
+  if (!c && usual) detail = 'Choose a favorite café';
+  const opens = cafes.length === 1 ? hours(c, view.date, '') : '';
   return `<button class="choice ${usual ? 'rose' : 'sage'}" data-action="pick" data-id="${type}">${
     stamp(usual ? 'coffee' : 'map')
   }<span class="choice-copy"><strong>${usual ? 'Our usual' : 'Somewhere new'}</strong><span>${
-    usual ? (c ? 'Back to ' + h(c.name) : 'Find a familiar spot') : 'Explore our café collection'
-  }</span></span><span class="circle-arrow">${icon('right', 19)}</span></button>`;
+    h(detail)
+  }</span>${opens ? `<small class="choice-hours">${icon('clock', 13)} ${h(opens)}</small>` : ''}</span><span class="circle-arrow">${icon('right', 19)}</span></button>`;
 }
 function dateChoice() {
   return action(
@@ -113,12 +128,13 @@ function dateChoice() {
   );
 }
 function visitCard(v, i = 0) {
-  const text = cardNote(v).text || 'Saved morning';
+  const note = cardNote(v).text;
+  const stampLabel = dateFormat(v.date, view.page === 'mornings' ? { weekday: 'short' } : { month: 'short' });
   return `<button class="archive-row tone-${i % 3}" data-action="visit" data-id="${
     h(v.id)
-  }"><span class="date-stamp"><small>${dateFormat(v.date, { month: 'short' })}</small><strong>${
+  }"><time class="date-stamp" datetime="${h(v.date)}" aria-label="${h(fullDate(v.date))}"><small>${stampLabel}</small><strong>${
     v.date.slice(8).replace(/^0/, '')
-  }</strong></span><span class="row-copy"><strong>${h(placeName(v))}</strong><span>${h(text)}</span></span>${
+  }</strong></time><span class="row-copy"><strong>${h(placeName(v))}</strong>${note ? `<span>${h(note)}</span>` : ''}</span>${
     icon('chevron', 15)
   }</button>`;
 }
@@ -133,14 +149,10 @@ function completedCard(v) {
   }</p><div class="actions">${action('visit', 'Open saved morning', 'primary', v.id)}</div></div>`;
 }
 function planCard(p) {
-  const v = savedPlanVisit(p);
-  if (v) return completedCard(v);
   const c = cafe(p.cafeId), active = p.date === todayNY();
-  return `<div class="plan-card" id="shared-plan"><div class="plan-top"><span class="eyebrow">${
-    icon('calendar', 14)
-  } Our plan</span><span>${h(shortDate(p.date))}</span></div><div class="plan-name"><h3>${
+  return `<div class="plan-card" id="shared-plan"><div class="plan-name"><h3>${
     h(c?.name || 'Our café')
-  }</h3>${mapsLink(c)}</div><p>${h(hours(c, p.date))}${c?.detail ? ' · ' + h(c.detail) : ''}</p>${
+  }</h3>${mapsLink(c)}</div><p class="plan-hours">${icon('clock', 15)} ${h(hours(c, p.date))}</p>${c?.detail ? `<p class="plan-detail">${h(c.detail)}</p>` : ''}${
     active
       ? `<div class="actions nudge-actions" role="group" aria-label="Morning nudges">
     ${action('meet', 'Meet me back here ☕', 'secondary', p.id)}
@@ -153,6 +165,22 @@ function planCard(p) {
     p.date >= todayNY() ? action('change-plan', 'Change plan', active ? 'text-link' : 'secondary', p.id) : ''
   }</div></div>`;
 }
+function morningPlanner(p, completed, remaining, now) {
+  let title = view.giftFirst || view.date !== now ? 'Pick our next morning?' : 'Where to this morning?';
+  if (completed) title = 'Our saved morning';
+  else if (p) title = p.date === now ? 'Today’s plan' : (p.date > now ? 'Our next morning' : 'An earlier plan');
+  const content = completed ? completedCard(completed) : p ? planCard(p) :
+    `<div class="choices">${choice('usual', state.cafes.filter(c => c.usual))}${choice('new', state.cafes.filter(c => !c.usual))}</div>`;
+  const links = (plans) => plans.map(other => action('view-plan',
+    `${h(shortDate(other.date))} · ${h(cafe(other.cafeId)?.name)} ${icon('chevron', 12)}`, 'mini-plan', other.id)).join('');
+  const future = remaining.filter(other => other.date >= now);
+  const past = remaining.filter(other => other.date < now);
+  return `<section class="pick-section"><div class="section-head"><h2>${title}</h2>${dateChoice()}</div>
+    ${content}
+    ${future.length ? `<div class="other-plans"><span>Also planned</span>${links(future)}</div>` : ''}
+    ${past.length ? `<details class="earlier-plans"><summary>Earlier plans</summary><div class="other-plans">${links(past)}</div></details>` : ''}
+  </section>`;
+}
 function today() {
   const now = todayNY();
   const member = state.memberNames?.[state.user.role];
@@ -160,50 +188,19 @@ function today() {
   const salutation = christmas ? 'Merry Christmas,' : 'Morning,';
   const lead = member ? salutation : (christmas ? 'Merry' : 'Good');
   const ending = member || (christmas ? 'Christmas' : 'morning');
-  const featured = state.visits.find((v) => v.featured) || state.visits[0],
-    usual = state.cafes.find((c) => c.usual),
-    p = selectedPlan(view.date);
-  const completed = state.visits.find((v) => v.date === view.date);
-  const others = state.plans.filter((p) => p.date !== view.date && !savedPlanVisit(p)).sort((a, b) =>
-    a.date.localeCompare(b.date)
-  );
+  const openPlans = state.plans.filter(p => !savedPlanVisit(p)).sort((a, b) => a.date.localeCompare(b.date));
+  if (view.automaticDate) view.date = openPlans.find(p => p.date >= now)?.date || now;
+  const p = selectedPlan(view.date);
+  const completed = (p && savedPlanVisit(p)) || state.visits.find(v => v.date === view.date);
+  const featured = state.visits.find(v => v.featured) || state.visits[0];
+  const planner = morningPlanner(p, completed, openPlans.filter(other => other.date !== view.date), now);
+  const memory = featured ? featuredCard(featured) : '';
   return `<div class="greeting"><div><div class="eyebrow date-line"><span></span>${
     h(dateFormat(now, { weekday: 'long', month: 'long', day: 'numeric' }))
   }</div><h1${christmas ? ' class="christmas-greeting"' : ''}>${lead} <span><em>${h(ending)}.</em> ${sunburst()}</span></h1></div><span class="locale">${
     icon('pin', 14)
   } West Village, NY</span></div>
-  ${
-    featured
-      ? featuredCard(featured)
-      : `<div class="blank-card">${
-        stamp('coffee')
-      }<div><h2>Your first morning</h2><p>A place and a date are all it takes.</p>${
-        action('new-visit', 'Save a morning ' + icon('right', 16), 'text-link')
-      }</div></div>`
-  }
-  <section class="pick-section"><div class="section-head"><h2>Where to this morning?</h2>${dateChoice()}</div>
-    ${
-    p
-      ? planCard(p)
-      : completed
-      ? completedCard(completed)
-      : `<div class="choices">${choice('usual', usual)}${choice('new')}</div>`
-  }
-    ${
-    others.length
-      ? `<div class="other-plans"><span>More plans</span>${
-        others.map((p) =>
-          action(
-            'view-plan',
-            `${h(shortDate(p.date))} · ${h(cafe(p.cafeId)?.name)} ${icon('chevron', 12)}`,
-            'mini-plan',
-            p.id,
-          )
-        ).join('')
-      }</div>`
-      : ''
-  }
-  </section>
+  <div class="morning-sections">${view.giftFirst ? memory + planner : planner + (featured && completed?.id === featured.id ? '' : memory)}</div>
   <section class="recent-section"><div class="section-head"><h2>Our mornings</h2>${
     action('nav', `View all ${icon('right', 15)}`, 'text-link', 'mornings')
   }</div>
@@ -214,28 +211,34 @@ function today() {
   }</section>`;
 }
 function mornings() {
-  const filtered = state.visits.filter((v) =>
-    (!view.cafeId || v.cafeId === view.cafeId) && (!view.month || v.date.startsWith(view.month))
-  );
-  const months = [...new Set(state.visits.map((v) => v.date.slice(0, 7)))].sort().reverse();
-  return `<div class="page-head"><div><div class="eyebrow date-line"><span></span>The collection</div><h1>Our <em>mornings.</em></h1></div>${
+  const matchesMonth = (v) => !view.month || v.date.startsWith(view.month);
+  const atPlace = state.visits.filter((v) => !view.cafeId || v.cafeId === view.cafeId);
+  const filtered = atPlace.filter(matchesMonth);
+  const placeIds = new Set(state.visits.filter(matchesMonth).map((v) => v.cafeId));
+  const places = state.cafes.filter((c) => placeIds.has(c.id) || c.id === view.cafeId);
+  const months = new Set(atPlace.map((v) => v.date.slice(0, 7)));
+  if (view.month) months.add(view.month);
+  const monthLabel = (m) => dateFormat(m + '-01', { month: 'long', year: 'numeric' });
+  const placeFilter = view.cafeId || (places.length && placeIds.size > 1)
+    ? `<label>Place<select id="filter-cafe"><option value="">All places</option>${places.map((c) =>
+      `<option value="${h(c.id)}" ${c.id === view.cafeId ? 'selected' : ''}>${h(c.name)}</option>`
+    ).join('')}</select></label>`
+    : '';
+  const monthFilter = view.month || months.size > 1
+    ? `<label>Month<select id="filter-month"><option value="">All months</option>${[...months].sort().reverse().map((m) =>
+      `<option value="${h(m)}" ${m === view.month ? 'selected' : ''}>${monthLabel(m)}</option>`
+    ).join('')}</select></label>`
+    : '';
+  const rows = filtered.map((v, i) => {
+    const month = v.date.slice(0, 7);
+    const startsMonth = !i || !filtered[i - 1].date.startsWith(month);
+    return (startsMonth ? `<h2 class="archive-month">${monthLabel(month)}</h2>` : '') + visitCard(v, i);
+  }).join('');
+  return `<div class="page-head"><h1>Our <em>mornings.</em></h1>${
     action('new-visit', icon('plus', 17) + ' Save a morning', 'primary')
   }</div>
-  <div class="filters"><label>Place<select id="filter-cafe"><option value="">All places</option>${
-    state.cafes.map((c) =>
-      `<option value="${h(c.id)}" ${c.id === view.cafeId ? 'selected' : ''}>${h(c.name)}</option>`
-    ).join('')
-  }</select></label><label>Month<select id="filter-month"><option value="">All months</option>${
-    months.map((m) =>
-      `<option value="${m}" ${m === view.month ? 'selected' : ''}>${
-        dateFormat(m + '-01', { month: 'long', year: 'numeric' })
-      }</option>`
-    ).join('')
-  }</select></label></div>
-  <div class="history-list">${
-    filtered.map(visitCard).join('') ||
-    '<div class="empty-state"><h3>No mornings here yet.</h3><p>Saved visits will appear here.</p></div>'
-  }</div>`;
+  ${placeFilter || monthFilter ? `<div class="filters">${placeFilter}${monthFilter}</div>` : ''}
+  <div class="history-list">${rows || '<p class="empty-state">No saved mornings here yet.</p>'}</div>`;
 }
 function places() {
   return `<div class="page-head"><div><div class="eyebrow date-line"><span></span>The café collection</div><h1>Our <em>places.</em></h1></div>${
@@ -267,17 +270,24 @@ function emailLogin() {
 function login() {
   return `<div class="welcome-wrap"><div class="welcome"><div class="welcome-art"><img src="./assets/village-cafe.webp" alt="An illustrated neighborhood café"></div><div class="welcome-body"><span class="eyebrow">${
     icon('lock', 14)
-  } Private invitation</span><h1>Our <em>Usual.</em></h1><p>A place for our mornings together.</p>${
+  } Private invitation</span><h1>Our <em>Usual.</em></h1>${
     store.configured
-      ? `<form id="auth-form" method="post" data-form="gift-sign-in" autocomplete="off">
-        <label>Gift code<input name="giftCode" type="password" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="go" required></label>
-        <p class="form-error" role="alert"></p><button class="primary" type="submit">Open our mornings ${icon('right', 16)}</button>
+      ? `<p id="gift-code-hint">Your gift code is just below the QR on your card.</p>
+      <form id="auth-form" method="post" data-form="gift-sign-in" autocomplete="off">
+        <div class="gift-code-label"><label for="gift-code">Gift code</label><button type="button" id="gift-code-toggle" aria-controls="gift-code">Show code</button></div>
+        <input id="gift-code" name="giftCode" type="password" aria-describedby="gift-code-hint gift-code-error" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="go" required>
+        <p id="gift-code-error" class="form-error" role="alert"></p><button class="primary" type="submit">Open our mornings ${icon('right', 16)}</button>
       </form>${store.emailCodes ? emailLogin() : ''}`
       : '<p class="subtle">The private invitation opens once the two accounts are configured.</p>'
   }${store.configured ? '' : action('demo', 'Explore the fictional demo', 'text-link')}</div></div></div>`;
 }
 function render() {
   const identity = state.mode + '/' + (state.user?.id || '');
+  if (identity !== oldUser) {
+    // Give a fresh sign-in its keepsake. Reopening an existing session starts with the plan.
+    view.giftFirst = Boolean(state.user && (oldUser === 'live/' || (state.mode === 'demo' && !state.plans.length)));
+    view.automaticDate = true;
+  }
   if (oldUser && oldUser !== identity) {
     if (sheet.open) sheet.close();
     shareText = '';
@@ -312,6 +322,7 @@ function render() {
 }
 function go(page, filter = null) {
   if (sheet.open) sheet.close();
+  view.giftFirst = false;
   Object.assign(view, { page, cafeId: filter, month: '' });
   const url = new URL(location.href);
   url.hash = page === 'today' ? '' : page;
@@ -409,30 +420,34 @@ function visitForm(v, p) {
     'Our mornings',
   );
 }
+function morningDateInput(date) {
+  return `<label>Morning date<input name="date" type="date" min="${todayNY()}" required value="${h(date)}"></label>`;
+}
 function cafeForm(id, returnToPicker = false) {
   const c = cafe(id);
+  const usual = c ? c.usual : returnToPicker && pickerContext.type === 'usual';
+  const exactMap = c && c.mapsUrl !== cafeSearchUrl(c.name) ? c.mapsUrl : '';
+  const pickerName = returnToPicker && pickerContext.type === 'new' ? 'Somewhere new' : 'Add a place';
   openSheet(
-    c ? 'Edit place' : 'Add a place',
-    `<form data-form="cafe" data-id="${h(id)}" data-return="${
-      returnToPicker ? 'picker' : ''
-    }"><label>Café name<input name="name" required maxlength="100" value="${
-      h(c?.name)
-    }" placeholder="Café name"></label><label>Apple Maps link<input type="url" inputmode="url" name="mapsUrl" required maxlength="2048" value="${
-      h(c?.mapsUrl)
-    }" placeholder="https://maps.apple.com/…"></label><label>One useful detail <small>Optional</small><textarea rows="2" maxlength="320" name="detail" placeholder="A table, an entrance, a favorite order…">${
-      h(c?.detail)
-    }</textarea></label><details class="hours-details"><summary>${
+    c ? 'Edit place' : pickerName,
+    `<form data-form="cafe" data-id="${h(id)}" data-return="${returnToPicker ? 'picker' : ''}">
+    <label>Café name<input name="name" required maxlength="100" value="${h(c?.name)}"></label>
+    ${returnToPicker ? morningDateInput(pickerContext.date) : ''}
+    <details class="cafe-details" ${c ? 'open' : ''}><summary>Café details <small>Optional</small></summary>
+    <label>One useful detail<textarea rows="2" maxlength="320" name="detail" placeholder="A good table or a favorite order…">${h(c?.detail)}</textarea></label>
+    <label>Apple Maps link<input type="url" inputmode="url" name="mapsUrl" maxlength="2048" value="${h(exactMap)}" placeholder="https://maps.apple.com/…"></label>
+    <p class="map-hint">Leave blank to search Apple Maps by name in the West Village.</p>
+    <details class="hours-details"><summary>${
       icon('clock', 16)
-    } Opening times <span>Optional</span></summary><p class="subtle">Add the days you know. Leave the others blank.</p><div class="weekday-inputs">${
+    } Opening times</summary><p class="subtle">Add the days you know.</p><div class="weekday-inputs">${
       days.map((d) =>
         `<label>${d.charAt(0).toUpperCase() + d.slice(1)}<input type="time" name="${d}" value="${
           h(c?.hours[d])
         }"></label>`
       ).join('')
-    }</div></details><label class="check-row"><input type="checkbox" name="usual" ${
-      c?.usual ? 'checked' : ''
-    }> Include in “Our usual”</label>${submit('Save place')}</form>`,
-    'Places',
+    }</div></details><label class="check-row"><input type="checkbox" name="usual" ${usual ? 'checked' : ''}>
+    Include in “Our usual”</label></details>${submit(returnToPicker ? 'Save café &amp; plan' : 'Save place')}</form>`,
+    returnToPicker ? '' : 'Places',
   );
 }
 function openCafe(id) {
@@ -451,49 +466,35 @@ function openCafe(id) {
   );
 }
 function pickSheet(type, selected = '', rid = '', draftDate = '') {
-  const options = type === 'usual'
-    ? state.cafes.filter((c) => c.usual)
-    : type === 'new'
-    ? state.cafes.filter((c) => !c.usual)
-    : state.cafes;
-  pickerContext = { type, selected, rid };
   const pid = rid && plan(rid), date = draftDate || pid?.date || view.date;
+  const options = state.cafes.filter((c) => {
+    if (type === 'usual') return c.usual;
+    if (type === 'new') return !c.usual;
+    if (type === 'place') return c.id === selected;
+    return true;
+  });
+  pickerContext = { type, rid, date };
+  if (!options.length) {
+    cafeForm('', true);
+    return;
+  }
+  const single = options.length === 1 ? options[0] : null;
+  const title = rid ? 'Change the plan' : type === 'usual' ? 'Our usual' :
+    type === 'new' ? 'Somewhere new' : 'Plan a morning';
+  const opening = (c) => `<small class="opening" data-hours="${h(c.id)}">${icon('clock', 14)} ${h(hours(c, date))}</small>`;
+  const choice = single
+    ? `<div class="single-place"><input type="hidden" name="cafeId" value="${h(single.id)}">
+        ${single.detail ? `<p>${h(single.detail)}</p>` : ''}${opening(single)}</div>`
+    : `<fieldset class="radio-list"><legend>Pick a café</legend>${
+      options.map((c) => `<label class="radio-place"><input type="radio" name="cafeId" value="${h(c.id)}"
+        ${c.id === (selected || options[0].id) ? 'checked' : ''} required><span><strong>${h(c.name)}</strong>
+        ${c.detail ? `<small>${h(c.detail)}</small>` : ''}${opening(c)}</span></label>`).join('')
+    }</fieldset>`;
   openSheet(
-    type === 'usual'
-      ? 'Our usual'
-      : type === 'new'
-      ? 'Somewhere new'
-      : rid
-      ? 'Change the plan'
-      : 'Plan a morning',
-    `<form data-form="plan" data-id="${
-      h(rid)
-    }"><label>Morning date<input name="date" type="date" min="${todayNY()}" required value="${
-      h(date)
-    }"></label>
-  ${
-      options.length
-        ? `<fieldset class="radio-list"><legend>Pick a café</legend>${
-          options.map((c) =>
-            `<label class="radio-place"><input type="radio" name="cafeId" value="${h(c.id)}" ${
-              c.id === (selected || options[0].id) ? 'checked' : ''
-            } required><span><strong>${h(c.name)}</strong>${
-              c.detail ? `<small>${h(c.detail)}</small>` : ''
-            }<small class="opening" data-hours="${h(c.id)}">${icon('clock', 13)} ${
-              h(hours(c, date))
-            }</small></span></label>`
-          ).join('')
-        }</fieldset>${submit('Save our plan')}`
-        : `<p class="subtle">${
-          type === 'usual'
-            ? 'Mark a café as “Our usual” when you add or edit a place.'
-            : 'Add a café to plan a morning here.'
-        }</p>`
-    }</form>
-  <div class="sheet-footer">${action('add-from-picker', icon('plus', 15) + ' Add a place', 'text-link')}${
-      type === 'usual' && !options.length ? action('show-places', 'See places', 'text-link') : ''
-    }</div>`,
-    'Where to this morning?',
+    single ? single.name : title,
+    `<form data-form="plan" data-id="${h(rid)}">${morningDateInput(date)}${choice}${submit('Save our plan')}</form>
+    <div class="sheet-footer">${action('add-from-picker', icon('plus', 15) + ' Add another café', 'text-link')}</div>`,
+    single ? title : '',
   );
 }
 function settings() {
@@ -560,7 +561,7 @@ async function followDeepLink() {
   const p = plan(target);
   if (p) {
     view.page = 'today';
-    view.date = p.date;
+    selectMorning(p.date);
     render();
     requestAnimationFrame(() => document.querySelector('#shared-plan')?.scrollIntoView({ block: 'center' }));
   } else notify('This plan is unavailable.');
@@ -579,7 +580,11 @@ async function sendNudge(id, kind) {
 }
 const handlers = {
   'close': () => sheet.close(),
-  'nav': (id) => go(id),
+  'nav': (id) => {
+    view.automaticDate = true;
+    if (id === 'places') view.date = todayNY();
+    go(id);
+  },
   'settings': settings,
   'visit': openVisit,
   'new-visit': () => visitForm(),
@@ -589,17 +594,16 @@ const handlers = {
   'add-cafe': () => cafeForm(''),
   'edit-cafe': (id) => cafeForm(id),
   'add-from-picker': () => {
-    pickerContext.date = panel.querySelector('[name=date]').value;
+    pickerContext.date = panel.querySelector('[name=date]').value || pickerContext.date;
     cafeForm('', true);
   },
   'date': dateSheet,
   'pick': (id) => pickSheet(id),
   'change-plan': (id) => pickSheet('all', plan(id).cafeId, id),
-  'plan-cafe': (id) => pickSheet('all', id),
-  'show-places': () => go('places'),
+  'plan-cafe': (id) => pickSheet('place', id),
   'cafe-history': (id) => go('mornings', id),
   'view-plan': (id) => {
-    view.date = plan(id).date;
+    selectMorning(plan(id).date);
     render();
     document.querySelector('#shared-plan')?.scrollIntoView({ block: 'center' });
   },
@@ -653,6 +657,14 @@ const handlers = {
   },
 };
 document.addEventListener('click', async (e) => {
+  const toggle = e.target.closest('#gift-code-toggle');
+  if (toggle) {
+    const input = toggle.form.elements.giftCode;
+    const reveal = input.type === 'password';
+    input.type = reveal ? 'text' : 'password';
+    toggle.textContent = reveal ? 'Hide code' : 'Show code';
+    return;
+  }
   const button = e.target.closest('[data-action]');
   if (!button || button.disabled) return;
   const handler = handlers[button.dataset.action];
@@ -692,12 +704,15 @@ async function handleForm(form, values) {
   switch (form.dataset.form) {
     case 'plan': {
       await store.setPlan({ id: id || undefined, date: values.date, cafeId: values.cafeId });
-      view.date = values.date;
+      selectMorning(values.date);
       go('today');
       notify('Morning planned.');
       break;
     }
     case 'cafe': {
+      const withPlan = form.dataset.return === 'picker';
+      const existingPlan = withPlan ? pickerContext.rid || undefined : undefined;
+      const signedInAs = oldUser;
       const hours = Object.fromEntries(days.filter((day) => values[day]).map((day) => [day, values[day]]));
       const saved = await store.saveCafe({
         id: id || undefined,
@@ -707,15 +722,22 @@ async function handleForm(form, values) {
         hours,
         usual: values.usual === 'on',
       });
-      if (form.dataset.return === 'picker') {
-        const type = pickerContext?.type === 'usual' && !values.usual
-          ? 'all'
-          : pickerContext?.type === 'new' && values.usual
-          ? 'all'
-          : pickerContext?.type || 'all';
-        pickSheet(type, saved, pickerContext?.rid, pickerContext?.date);
-      } else go('places');
-      notify('Place saved.');
+      if (oldUser !== signedInAs) break;
+      if (!withPlan) {
+        go('places');
+        notify('Place saved.');
+        break;
+      }
+      // A retry after a connection error should reuse the café that was just saved.
+      form.dataset.id = saved;
+      try {
+        await store.setPlan({ id: existingPlan, date: values.date, cafeId: saved });
+      } catch (error) {
+        throw Error('Café saved. ' + error.message);
+      }
+      selectMorning(values.date);
+      go('today');
+      notify('Morning planned.');
       break;
     }
     case 'visit': {
@@ -741,7 +763,7 @@ async function handleForm(form, values) {
       notify('Your line is saved.');
       break;
     case 'date':
-      view.date = values.date;
+      selectMorning(values.date);
       sheet.close();
       render();
       break;
@@ -794,13 +816,20 @@ window.addEventListener('popstate', () => {
 let lastToday = todayNY();
 function refreshDay() {
   const next = todayNY();
-  if (lastToday !== next && view.date === lastToday) view.date = next;
+  if (lastToday !== next) {
+    if (view.date === lastToday) view.date = next;
+    view.giftFirst = false;
+    view.automaticDate = true;
+  }
   lastToday = next;
   if (state.user) render();
 }
 window.addEventListener('pageshow', refreshDay);
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) refreshDay();
+  if (!document.hidden) {
+    if (!sheet.open) view.giftFirst = false;
+    refreshDay();
+  }
 });
 setRoute();
 await store.init();
