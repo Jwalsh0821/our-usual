@@ -10,9 +10,10 @@ class MemoryStorage {
   removeItem(key) { this.values.delete(key); }
 }
 
-const fakeWindow = new EventTarget();
-fakeWindow.setInterval = () => {};
-fakeWindow.matchMedia = () => ({ matches: false });
+const testWindow = () => Object.assign(new EventTarget(), {
+  setInterval() {}, matchMedia: () => ({ matches: false }),
+});
+const fakeWindow = testWindow();
 Object.assign(globalThis, {
   localStorage: new MemoryStorage(), sessionStorage: new MemoryStorage(),
   location: new URL('https://example.test/our_usual/'), document: new EventTarget(),
@@ -24,6 +25,12 @@ Object.defineProperty(globalThis, 'navigator', {
 
 const { store, todayNY, greetingNY, nextMorningNY, openingTime, messagesUrl, shareNudge } = await import('../app/store.js');
 await store.init();
+
+// Keep listeners from prior live sessions out of subsequent network simulations.
+test.beforeEach(() => {
+  globalThis.window = testWindow();
+  globalThis.document = new EventTarget();
+});
 
 test('weekday hours, unknown hours and New York dates across the spring DST change', () => {
   const cafe = { hours: { mon: '06:45', sat: '13:00' } };
@@ -38,12 +45,16 @@ test('the demo recipient sees the pinned gift just once, even after switching pe
   const pinned = store.state.visits.find(v => v.featured);
   const other = store.state.visits.find(v => !v.featured);
   store.switchRole('runner');
+  assert.equal(await store.giftPending(pinned.id), false);
   assert.equal(await store.claimGiftOpening(pinned.id), false);
   store.switchRole('writer');
+  assert.equal(await store.giftPending(pinned.id), true);
+  assert.equal(await store.giftPending(pinned.id), true);
   assert.equal(await store.claimGiftOpening(other.id), false);
   assert.deepEqual(await Promise.all([store.claimGiftOpening(pinned.id), store.claimGiftOpening(pinned.id)]), [true, false]);
   const { store: reopened } = await import('../app/store.js?demo-gift');
   await reopened.init();
+  assert.equal(await reopened.giftPending(pinned.id), false);
   assert.equal(await reopened.claimGiftOpening(pinned.id), false);
 });
 
@@ -75,6 +86,7 @@ test('private gift checks the New York date, server receipt and same signed-in a
     return response();
   });
   navigator.onLine = true;
+  assert.equal(await live.giftPending('first'), false);
   assert.equal(await live.claimGiftOpening('first'), false); // Still Christmas Eve in New York.
   t.mock.timers.tick(1000);
   assert.equal(await live.claimGiftOpening('later'), false);
@@ -85,6 +97,8 @@ test('private gift checks the New York date, server receipt and same signed-in a
   assert.equal(await live.claimGiftOpening('first'), false);
   assert.deepEqual(calls, []);
   setAccount(user.id);
+  assert.equal(await live.giftPending('first'), true);
+  assert.deepEqual(calls.pop(), ['/rest/v1/rpc/gift_pending', 'Bearer writer-token', 'first']);
   response = () => { throw Error('offline'); };
   assert.equal(await live.claimGiftOpening('first'), false);
   response = () => Response.json(true);
@@ -157,6 +171,9 @@ test('planning, saving once, correcting a visit, and keeping separate notes', as
   const planId = await store.setPlan({ date, cafeId: 'little-linden' });
   store.switchRole('runner');
   assert.equal(await store.setPlan({ date, cafeId }), planId);
+  const stale = { date, planId, cafeId, expectedDay: date, expectedCafeId: 'little-linden' };
+  await assert.rejects(store.saveVisit(stale), /plan has changed/);
+  await assert.rejects(store.saveVisit({ ...stale, expectedDay: '1999-02-03', expectedCafeId: cafeId }), /plan has changed/);
   assert.equal(store.state.plans.filter(p => p.date === date).length, 1);
   assert.equal(store.state.visits.length, before);
   assert.deepEqual(store.state.memberNames, { runner: 'Alex', writer: 'Sam' });
@@ -190,6 +207,29 @@ test('planning, saving once, correcting a visit, and keeping separate notes', as
   assert.equal(store.state.online, false);
   assert.equal(store.state.visits.length, before + 1);
   await assert.rejects(store.saveNote(visitId, 'offline'), /Connect to the internet/);
+});
+
+test('creating an existing morning cannot remove a note or change its gift status', async t => {
+  const online = navigator.onLine;
+  t.after(() => { navigator.onLine = online; });
+  navigator.onLine = true;
+  const details = { date: '2001-01-01', cafeId: store.state.cafes[0].id };
+  const id = await store.saveVisit({ ...details, note: 'Keep this one.', featured: true });
+  const current = () => store.state.visits.find(v => v.id === id);
+  assert.equal(await store.saveVisit({ ...details, note: ' ', featured: false }), id);
+  assert.equal(current().featured, true);
+  assert.equal(current().notes.writer, 'Keep this one.');
+  await assert.rejects(store.saveVisit({ ...details, note: 'Conflict' }), /already added a note/);
+  assert.equal(await store.saveVisit({ ...details, note: 'Keep this one.' }), id);
+  store.switchRole('runner');
+  assert.equal(await store.saveVisit({ ...details, note: 'Another perspective.' }), id);
+  store.switchRole('writer');
+  assert.deepEqual(current().notes, { writer: 'Keep this one.', runner: 'Another perspective.' });
+  await store.saveVisit({ id, ...details, note: '', featured: false });
+  assert.deepEqual(current().notes, { runner: 'Another perspective.' });
+  assert.equal(current().featured, false);
+  assert.equal(await store.saveVisit({ ...details, featured: true }), id);
+  assert.equal(current().featured, false);
 });
 
 test('sharing creates a Messages draft and respects native share-sheet cancellation', async () => {
@@ -245,7 +285,7 @@ test('private names refresh from membership, and each account sends either nudge
       assert.ok(searchParams.get('select').split(',').includes('name'));
       if (interruptWithPoll) {
         interruptWithPoll = false;
-        fakeWindow.dispatchEvent(new Event('online'));
+        window.dispatchEvent(new Event('online'));
       }
     }
     return Response.json(tables[table]);
@@ -373,14 +413,24 @@ test('a shared date collision explains how to change the existing plan or visit'
   await live.init();
   navigator.onLine = true;
   const calls = [];
-  t.mock.method(globalThis, 'fetch', async url => {
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
     calls.push(new URL(url).pathname);
+    if (url.endsWith('/save_visit_checked')) {
+      const body = JSON.parse(options.body);
+      assert.equal(body.p_day, '1998-03-05');
+      assert.equal(body.p_cafe_id, 'a');
+      assert.equal(body.p_expected_day, date);
+      assert.equal(body.p_expected_cafe_id, 'original-cafe');
+      return Response.json({ code: '22023', message: 'The plan has changed. Reopen it before saving.' }, { status: 400 });
+    }
     return Response.json({ code: '23505', message: 'duplicate key value violates unique constraint' }, { status: 409 });
   });
   const date = todayNY();
   await assert.rejects(live.setPlan({ id: 'existing-plan', date, cafeId: 'a' }), /already a plan for this date/);
   await assert.rejects(live.saveVisit({ id: 'existing-visit', date, cafeId: 'a' }), /already saved.*Our mornings/);
-  assert.deepEqual(calls, ['/rest/v1/rpc/set_plan', '/rest/v1/rpc/save_visit']);
+  await assert.rejects(live.saveVisit({ planId: 'existing-plan', date: '1998-03-05', cafeId: 'a',
+    expectedDay: date, expectedCafeId: 'original-cafe' }), /plan has changed/);
+  assert.deepEqual(calls, ['/rest/v1/rpc/set_plan', '/rest/v1/rpc/save_visit', '/rest/v1/rpc/save_visit_checked']);
 });
 
 test('a retried café draft recovers the original insert after a lost response', async t => {
@@ -480,8 +530,17 @@ test('acknowledged café, plan, visit and note saves survive a dropped list refr
       return Response.json([{ ...JSON.parse(options.body), id: 'sample-cafe', is_archived: false }]);
     }
     if (path.endsWith('/set_plan')) return Response.json({ id: 'plan', day: date, cafe_id: 'sample-cafe' });
-    if (path.endsWith('/save_visit')) return Response.json({ id: 'visit', day: date, cafe_id: 'sample-cafe',
-      place: 'Sample café', plan_id: 'plan', featured: true });
+    if (path.endsWith('/save_visit_checked')) {
+      const body = JSON.parse(options.body);
+      assert.equal(body.p_expected_day, date);
+      assert.equal(body.p_expected_cafe_id, 'sample-cafe');
+      if (body.p_note !== 'New note') {
+        assert.equal(body.p_note, null);
+        assert.equal(body.p_featured, null);
+      }
+      return Response.json({ id: 'visit', day: date, cafe_id: 'sample-cafe',
+        place: 'Sample café', plan_id: 'plan', featured: true });
+    }
     if (path.endsWith('/save_note')) return new Response(null, { status: 204 });
     throw Error('List refresh cannot connect.');
   });
@@ -490,6 +549,7 @@ test('acknowledged café, plan, visit and note saves survive a dropped list refr
   const planId = await live.setPlan({ date, cafeId });
   assert.equal(live.state.plans[0]?.id, planId);
   const visitId = await live.saveVisit({ date, cafeId, planId, featured: true, note: 'New note' });
+  assert.equal(await live.saveVisit({ date, cafeId, planId, featured: false, note: '' }), visitId);
   assert.deepEqual(live.state.visits.map(v => [v.id, v.featured]), [[visitId, true], ['earlier', false]]);
   assert.equal(live.state.visits[0].notes.writer, 'New note');
   await live.saveNote('earlier', 'Second note');
@@ -498,6 +558,144 @@ test('acknowledged café, plan, visit and note saves survive a dropped list refr
   const { store: reopened } = await import('../app/store.js?confirmed-writes-offline');
   await reopened.init();
   assert.deepEqual(reopened.state.visits, live.state.visits);
+});
+
+test('a full cache never undoes a confirmed save or hides freshly loaded records', async t => {
+  const { config } = await import('../app/config.js');
+  const original = { ...config }, online = navigator.onLine;
+  t.after(() => { Object.assign(config, original); navigator.onLine = online; });
+  Object.assign(config, { supabaseUrl: 'https://quota.example.test', supabaseKey: 'test-key' });
+  const key = 'our-usual:' + new URL('../', import.meta.url).pathname + ':' + config.supabaseUrl + ':';
+  const user = { id: 'account', role: 'writer' };
+  localStorage.setItem(key + 'auth', JSON.stringify({ userId: user.id, access: 'test', expires: Date.now() / 1000 + 3600 }));
+  localStorage.setItem(key + 'private', JSON.stringify({ user, cafes: [], plans: [], visits: [{ id: 'v', notes: { writer: 'old' } }] }));
+  navigator.onLine = false;
+  const { store: live } = await import('../app/store.js?quota');
+  await live.init();
+  let full = true, serverNote = 'old';
+  const put = localStorage.setItem.bind(localStorage);
+  t.mock.method(localStorage, 'setItem', (k, v) => {
+    if (full && k === key + 'private') throw new DOMException('Full', 'QuotaExceededError');
+    put(k, v);
+  });
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const path = new URL(url).pathname;
+    if (path.endsWith('/save_note')) {
+      serverNote = JSON.parse(options.body).p_body;
+      return new Response(null, { status: 204 });
+    }
+    if (path.endsWith('/approved_members')) return Response.json([{ user_id: user.id, role: user.role }]);
+    if (path.endsWith('/visits')) return Response.json([{ id: 'v', place: 'Sample café', day: '2001-01-02' }]);
+    if (path.endsWith('/notes')) return Response.json([{ visit_id: 'v', user_id: user.id, body: serverNote }]);
+    return Response.json([]);
+  });
+  navigator.onLine = true;
+  for (const note of ['first', 'second']) {
+    await live.saveNote('v', note);
+    assert.equal(serverNote, note);
+    assert.equal(live.state.visits[0].notes.writer, note);
+    assert.match(live.state.error, /Offline reading is unavailable/);
+    assert.equal(localStorage.getItem(key + 'private'), null);
+  }
+  navigator.onLine = false;
+  window.dispatchEvent(new Event('pageshow'));
+  assert.equal(live.state.visits[0].notes.writer, 'second');
+  navigator.onLine = true;
+  serverNote = 'updated elsewhere';
+  await live.refresh();
+  assert.equal(live.state.visits[0].notes.writer, serverNote);
+  full = false;
+  await live.refresh();
+  assert.equal(live.state.error, '');
+  assert.equal(JSON.parse(localStorage.getItem(key + 'private')).visits[0].notes.writer, serverNote);
+});
+
+test('sign-out invalidates a delayed sign-in and reports failed private cache cleanup', async t => {
+  const { config } = await import('../app/config.js');
+  const original = { ...config }, online = navigator.onLine;
+  t.after(() => { Object.assign(config, original); navigator.onLine = online; delete globalThis.indexedDB; });
+  Object.assign(config, { supabaseUrl: 'https://session.example.test', supabaseKey: 'test-key' });
+  const key = 'our-usual:' + new URL('../', import.meta.url).pathname + ':' + config.supabaseUrl + ':';
+  navigator.onLine = true;
+  const { store: live } = await import('../app/store.js?delayed-session');
+  await live.init();
+  globalThis.indexedDB = { open() { throw Error('Storage unavailable'); } };
+  let answer;
+  t.mock.method(globalThis, 'fetch', () => new Promise(resolve => { answer = resolve; }));
+  const signIn = live.signIn('fixture@example.test', 'fixture');
+  await live.signOut();
+  assert.match(live.state.error, /clear all offline data/);
+  answer(Response.json({ user: { id: 'account' }, access_token: 'fixture', expires_in: 3600 }));
+  await assert.rejects(signIn, /sign-in changed/);
+  assert.equal(live.state.user, null);
+  assert.equal(localStorage.getItem(key + 'auth'), null);
+});
+
+test('push needs local consent and a delayed registration cannot outlive offline sign-out', async t => {
+  const { config } = await import('../app/config.js');
+  const original = { ...config }, online = navigator.onLine;
+  t.after(() => {
+    Object.assign(config, original); navigator.onLine = online;
+    delete navigator.serviceWorker; delete navigator.standalone; delete globalThis.Notification;
+    delete globalThis.indexedDB;
+  });
+  Object.assign(config, { supabaseUrl: 'https://opt-in.example.test', supabaseKey: 'test-key', vapidPublicKey: 'YWJj' });
+  const key = 'our-usual:' + new URL('../', import.meta.url).pathname + ':' + config.supabaseUrl + ':';
+  const user = { id: 'account', role: 'writer' };
+  localStorage.setItem(key + 'auth', JSON.stringify({ userId: user.id, access: 'test', expires: Date.now() / 1000 + 3600 }));
+  localStorage.setItem(key + 'private', JSON.stringify({ user, cafes: [], plans: [], visits: [] }));
+  navigator.onLine = false;
+  const { store: live } = await import('../app/store.js?delayed-opt-in');
+  await live.init();
+  navigator.onLine = navigator.standalone = true;
+  window.PushManager = {};
+  window.Notification = globalThis.Notification = { permission: 'granted', requestPermission: async () => 'granted' };
+  const sub = { endpoint: 'https://push.example.test/fixture', toJSON: () => ({}), unsubscribe: async () => false };
+  navigator.serviceWorker = { getRegistration: async () => ({ active: {}, pushManager: { getSubscription: async () => sub } }) };
+  const started = Promise.withResolvers(), response = Promise.withResolvers(), calls = [];
+  let delayed = false;
+  t.mock.method(globalThis, 'fetch', async url => {
+    calls.push(new URL(url).pathname.split('/').pop());
+    if (!delayed) return new Response(null, { status: 204 });
+    assert.ok(url.endsWith('/register_push'));
+    started.resolve();
+    return response.promise;
+  });
+  await assert.rejects(live.enablePush(), /save notification settings/);
+  assert.deepEqual(calls, ['register_push', 'unregister_push']);
+  assert.equal(localStorage.getItem(key + 'pushOwner'), null);
+  assert.equal(live.pushStatus(), 'available');
+  const markers = new Map();
+  globalThis.indexedDB = { open() {
+    const request = { result: {
+      close() {},
+      transaction() {
+        const tx = { objectStore: () => ({
+          put: (value, name) => markers.set(name, value),
+          delete: name => markers.delete(name),
+          clear: () => ({ result: undefined }),
+        }) };
+        queueMicrotask(() => tx.oncomplete());
+        return tx;
+      },
+    } };
+    queueMicrotask(() => request.onsuccess());
+    return request;
+  } };
+  await live.enablePush();
+  assert.equal(live.pushStatus(), 'enabled');
+  assert.equal(JSON.parse(localStorage.getItem(key + 'pushOwner')), user.id);
+  assert.equal(markers.get('endpoint').byteLength, 32);
+  delayed = true;
+  const enabling = live.enablePush();
+  await started.promise;
+  navigator.onLine = false;
+  await live.signOut();
+  response.resolve(new Response(null, { status: 204 }));
+  await assert.rejects(enabling, /sign-in changed/);
+  assert.equal(markers.size, 0);
+  assert.equal(localStorage.getItem(key + 'pushOwner'), null);
+  assert.equal(live.pushStatus(), 'available');
 });
 
 test('both members can add a private photo, retry one upload, and remove only their own', async t => {
@@ -585,6 +783,7 @@ test('both members can add a private photo, retry one upload, and remove only th
 });
 
 test('deleting a demo morning removes its notes and its plans while preserving other visits and cafés', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2028-01-01T15:00:00Z') });
   const { config } = await import('../app/config.js');
   const original = { ...config }, online = navigator.onLine;
   t.after(() => { Object.assign(config, original); navigator.onLine = online; });
@@ -593,9 +792,12 @@ test('deleting a demo morning removes its notes and its plans while preserving o
   const { store: demo } = await import('../app/store.js?delete-demo');
   demo.enterDemo();
   const cafeId = demo.state.cafes[0].id, date = todayNY();
-  const linkedId = await demo.setPlan({ date: '2099-06-07', cafeId });
+  const linkedId = await demo.setPlan({ date: '2028-01-02', cafeId });
   const atDate = await demo.setPlan({ date, cafeId });
+  await assert.rejects(demo.saveVisit({ date, cafeId, planId: linkedId }), /plan has changed/);
+  t.mock.timers.tick(86400000);
   const otherVisit = await demo.saveVisit({ date: '1990-03-01', cafeId, planId: atDate });
+  await assert.rejects(demo.saveVisit({ id: otherVisit, date, cafeId, planId: linkedId }), /morning has changed/);
   const target = await demo.saveVisit({ date, cafeId, planId: linkedId, note: 'Fictional first note' });
   demo.switchRole('runner');
   await demo.saveNote(target, 'Fictional second note');

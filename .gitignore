@@ -10,3 +10,19 @@ supabase/.temp/
 supabase/.branches/
 node_modules/
 __pycache__/
+
+# User media and gift exports are never source assets.
+*.[jJ][pP][gG]
+*.[jJ][pP][eE][gG]
+*.[hH][eE][iI][cC]
+*.[hH][eE][iI][fF]
+*.[pP][nN][gG]
+*.[wW][eE][bB][pP]
+*.[aA][vV][iI][fF]
+*.[mM][oO][vV]
+*.[mM][pP]4
+*.[pP][dD][fF]
+!assets/icon-180.png
+!assets/icon-192.png
+!assets/icon-512.png
+!assets/village-cafe.webp

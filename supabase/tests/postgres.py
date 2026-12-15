@@ -88,7 +88,8 @@ def check_visit_deletion(cafe):
     # A date correction can leave two memories associated with a plan by
     # different routes: explicit FK and calendar day. Preserve the other one.
     shared = sql(f"insert into plans(day,cafe_id) values ({day},'{cafe}') returning id")
-    corrected = sql(f"select (save_visit({day}-1,p_place=>'A different day',p_plan_id=>'{shared}')).id", WRITER)
+    corrected = sql(f"""select (save_visit_checked({day}-1,p_place=>'A different day',p_plan_id=>'{shared}',
+      p_expected_day=>{day},p_expected_cafe_id=>'{cafe}')).id""", WRITER)
     same_day = sql(f"select (save_visit({day},p_place=>'{place}')).id", RUNNER)
     assert sql(f"select begin_delete_visit('{corrected}',{day}-1,'A different day')", WRITER) == "{}"
     assert sql(f"select finish_delete_visit('{corrected}')", WRITER) == "{}"
@@ -96,6 +97,82 @@ def check_visit_deletion(cafe):
     assert sql(f"select begin_delete_visit('{same_day}',{day},'{place}')", RUNNER) == "{}"
     assert sql(f"select finish_delete_visit('{same_day}')", RUNNER) == "{" + shared + "}"
     print("PASS permanent morning deletion, both authors' photos and notes, concurrent uploads and retries, linked plans and access")
+
+
+def check_duplicate_saves(cafe):
+    # The UI posts an empty string and an unchecked feature box on a repeat
+    # create. Neither constitutes permission to clear a previous edit.
+    day = f"{TODAY}-30"
+    def save(note, pin, method="save_visit_checked"):
+        return f"select ({method}({day},'{cafe}',p_note=>'{note}',p_featured=>{pin})).id"
+    sql(save("", "false"), THIRD, denied=True)
+    sql(save("", "false"), role="anon", denied=True)
+    visit = sql(save("Original", "true"), RUNNER)
+    for method in ["save_visit", "save_visit_checked"]:
+        assert sql(save("", "false", method), RUNNER) == visit
+        assert sql(save("Original", "false", method), RUNNER) == visit
+        sql(save("Replacement", "false", method), RUNNER, expected_error="already added a note")
+    assert sql(save("Second author", "false"), WRITER) == visit
+    assert sql(f"select featured from visits where id='{visit}'", WRITER) == "t"
+    notes = f"select body from notes where visit_id='{visit}' order by user_id"
+    assert sql(notes, WRITER).splitlines() == ["Original", "Second author"]
+    sql(f"select save_visit({day},'{cafe}',p_id=>'{visit}',p_note=>'',p_featured=>false)", RUNNER)
+    assert sql(save("", "true"), WRITER) == visit
+    assert sql(f"select featured from visits where id='{visit}'", WRITER) == "f"
+    assert sql(notes, RUNNER) == "Second author"
+    sql(f"select begin_delete_visit('{visit}',{day},(select place from visits where id='{visit}'))", WRITER)
+    sql(f"select finish_delete_visit('{visit}')", WRITER)
+    print("PASS duplicate saves preserve notes and the gift selection; explicit edits can still clear them")
+
+
+def check_plan_snapshot(cafe, other):
+    # A form remains open on one phone while the other moves or changes its plan.
+    today = "2031-05-01"
+    tomorrow = "2031-05-02"
+    def at(query, user=None, instant="2031-05-01 13:00:00+00", **kwargs):
+        return sql(f"set test.gift_clock = '{instant}'; {query}", user, **kwargs)
+    plan = at(f"select (set_plan('{today}','{cafe}')).id", RUNNER)
+    save = f"""select save_visit_checked('{today}','{cafe}',p_plan_id=>'{plan}',
+         p_expected_day=>'{today}',p_expected_cafe_id=>'{cafe}')"""
+    move = f"select set_plan('{tomorrow}','{cafe}','{plan}')"
+    change = f"select set_plan('{today}','{other}','{plan}')"
+    at(change, WRITER)
+    at(save, RUNNER, expected_error="plan has changed")
+    at(move, WRITER)
+    at(save, RUNNER, expected_error="plan has changed")
+    at(f"select save_visit('{today}','{cafe}',p_plan_id=>'{plan}')", RUNNER, expected_error="plan has changed")
+    at(save.replace(f"p_expected_day=>'{today}'", f"p_expected_day=>'{tomorrow}'"),
+       RUNNER, expected_error="plan has changed")
+    at(f"select save_visit_checked('{today}','{cafe}',p_plan_id=>'{plan}',p_expected_day=>'{today}')",
+       RUNNER, expected_error="plan has changed")
+    assert at(f"select count(*) from visits where plan_id='{plan}' or day='{today}'", WRITER) == "0"
+    # A separate history entry must not consume or remove tomorrow's plan.
+    visit = at(f"select (save_visit('{today}',p_place=>'Sample walk')).id", RUNNER)
+    at(f"select save_visit('{today}','{cafe}',p_plan_id=>'{plan}',p_id=>'{visit}')", RUNNER, expected_error="has changed")
+    at(f"select begin_delete_visit('{visit}','{today}','Sample walk')", RUNNER)
+    assert at(f"select finish_delete_visit('{visit}')", RUNNER) == "{}"
+    assert at(f"select day from plans where id='{plan}'", WRITER) == tomorrow
+    at(f"select set_plan('{today}','{cafe}','{plan}')", WRITER)
+    print("PASS stale saves cannot claim or delete a changed plan, including from an older installation")
+
+    # Both attempts happen on the same UTC day, on opposite sides of NY midnight.
+    before = "2031-05-02 03:58:00+00"
+    after = "2031-05-02 04:01:00+00"
+    def nudge(instant):
+        return json.loads(at(f"select claim_nudge('{RUNNER}','{plan}','meet')", instant=instant, role="service_role"))
+    first = nudge(before)
+    assert first["status"] == "claimed"
+    for query in [move, change]:
+        at(query, WRITER, before, expected_error="nudge is being sent")
+    at(f"select finish_nudge('{first['ticket']}','accepted','{{}}')", instant=before, role="service_role")
+    assert nudge(before)["status"] == "already_sent"
+    at(move, WRITER, before)
+    second = nudge(after)
+    assert second["status"] == "claimed" and second["ticket"] != first["ticket"]
+    assert nudge(after)["status"] == "pending"
+    at(f"select finish_nudge('{second['ticket']}','accepted','{{}}')", instant=after, role="service_role")
+    assert nudge(after)["status"] == "already_sent"
+    print("PASS moving a nudged plan allows a fresh attempt on the new NY day and still suppresses double taps")
 
 
 def run():
@@ -155,6 +232,7 @@ def run():
     assert sql(f"select cafe_id from plans where day={TODAY}", RUNNER) == other
     assert sql("select count(*) from visits", WRITER) == "0"
     print("PASS two approved users share plan changes; plans do not create visits; unknown hours stay unknown")
+    check_duplicate_saves(cafe)
     # Exercise the sender's database boundary with the Auth-verified actor ID.
     def claim(actor, kind="meet"):
         return f"select claim_nudge('{actor}', '{plan}', '{kind}')"
@@ -183,7 +261,8 @@ def run():
     print("PASS third account denied both kinds; direct client claims denied; unknown kinds rejected")
     def save(user):
         line = "Window seat" if user == WRITER else "Back with coffee"
-        return sql(f"select (save_visit({TODAY},'{other}',p_plan_id=>'{plan}',p_note=>'{line}')).id",user)
+        return sql(f"""select (save_visit_checked({TODAY},'{other}',p_plan_id=>'{plan}',p_note=>'{line}',
+            p_expected_day=>{TODAY},p_expected_cafe_id=>'{other}')).id""", user)
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         ids = list(pool.map(save,[WRITER,RUNNER]))
     assert len(set(ids)) == 1 and sql("select count(*) from visits", RUNNER) == "1"
@@ -270,22 +349,30 @@ def run():
         language sql stable as $$select current_setting('test.gift_clock')::timestamptz$$""")
     def open_gift(person, visit=ids[0], instant="2026-12-25 05:00:00+00"):
         return sql(f"set test.gift_clock = '{instant}'; select claim_gift_opening('{visit}')", person)
+    def pending(person, visit=ids[0], instant="2026-12-25 05:00:00+00"):
+        return sql(f"set test.gift_clock = '{instant}'; select gift_pending('{visit}')", person)
     for role in ["anon", "authenticated"]:
         sql("select * from usual_private.gift_openings", role=role, denied=True)
         sql("delete from usual_private.gift_openings", role=role, denied=True)
         sql(f"insert into usual_private.gift_openings values ('{WRITER}')", role=role, denied=True)
     sql(f"select claim_gift_opening('{ids[0]}')", role="anon", denied=True)
+    sql(f"select gift_pending('{ids[0]}')", role="anon", denied=True)
+    assert pending(WRITER, instant="2026-12-25 04:59:59+00") == "f"
+    assert pending(THIRD) == pending(RUNNER) == pending(WRITER, past) == "f"
+    assert pending(WRITER) == pending(WRITER) == "t"  # Closing the app before display is retryable.
     assert open_gift(WRITER, instant="2026-12-25 04:59:59+00") == "f"
     assert open_gift(THIRD) == open_gift(THIRD, uuid4()) == "f"
     assert open_gift(RUNNER) == open_gift(WRITER, past) == "f"
     assert sql("select count(*) from usual_private.gift_openings") == "0"
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         assert sorted(pool.map(open_gift, [WRITER, WRITER])) == ["f", "t"]
+    assert pending(WRITER) == "f"
     assert open_gift(WRITER, instant="2026-12-28 14:00:00+00") == "f"
     sql(f"update visits set featured=false where id='{ids[0]}'; update visits set featured=true where id='{past}'")
     assert open_gift(WRITER, past) == "f"
     assert sql("select user_id from usual_private.gift_openings") == WRITER
-    print("PASS New York gift boundary, pinned visit, one recipient opening across devices and sign-ins")
+    print("PASS New York gift boundary, retryable recipient lookup and one acknowledgement across devices")
+    check_plan_snapshot(cafe, other)
 
 
 if __name__ == "__main__":

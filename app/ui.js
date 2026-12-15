@@ -49,7 +49,7 @@ function cardNote(v) {
 }
 const brand = '<span class="brand"><img src="./assets/bear-postmark.svg" width="39" height="39" alt=""><span>Our Usual</span></span>';
 const view = { page: 'today', date: todayNY(), automaticDate: true, giftVisitId: null, cafeId: null, month: '', linkedPlanId: null };
-let giftRequest = null;
+let giftRequest = null, interaction = 0;
 function leaveGift() {
   giftRequest = null;
   view.giftVisitId = null;
@@ -127,7 +127,7 @@ function choice(type, cafes, showSuggestion) {
   const c = cafes[0];
   let detail = usual ? 'Choose a favorite café' : 'Add a café you have in mind';
   if (usual && showSuggestion && cafes.length === 1) detail = c.name;
-  if (!usual && c) detail = 'Add a café or pick a saved spot';
+  if (!usual && c) detail = 'Pick a spot or add a café';
   const opens = usual && showSuggestion && cafes.length === 1 ? hours(c, view.date, '') : '';
   return `<button class="choice ${usual ? 'rose' : 'sage'}" data-action="pick" data-id="${type}">${
     stamp(usual ? 'coffee' : 'map')
@@ -264,7 +264,6 @@ function mornings() {
 }
 function places() {
   const active = state.cafes.filter(c => !c.archived);
-  const removed = state.cafes.filter(c => c.archived);
   return `<div class="page-head"><h1>Our <em>places.</em></h1>${
     action('add-cafe', icon('plus', 17) + ' Add a place', 'primary')
   }</div><div class="section-head"><h2>Opening times</h2>${dateChoice()}</div><div class="cafe-grid">${
@@ -275,9 +274,13 @@ function places() {
         c.detail ? `<span>${h(c.detail)}</span>` : ''
       }<small>${icon('clock', 14)} ${h(hours(c, view.date))}</small></button>`
     ).join('') || '<div class="empty-state">Add a café to your collection.</div>'
-  }</div>${removed.length ? `<details class="removed-places"><summary>Removed places (${removed.length})</summary>${
+  }</div>`;
+}
+function removedPlaces() {
+  const removed = state.cafes.filter(c => c.archived);
+  return removed.length ? `<details class="removed-places"><summary>Restore a café</summary>${
     removed.map(c => action('cafe', h(c.name) + ' ' + icon('chevron', 14), 'text-link', c.id)).join('')
-  }</details>` : ''}`;
+  }</details>` : '';
 }
 function emailLogin() {
   return `<details class="hours-details" ${pendingEmail ? 'open' : ''}><summary>Use an email code</summary>
@@ -317,6 +320,11 @@ function render() {
   if (oldUser && oldUser !== identity) {
     gallery.clear();
     if (sheet.open) sheet.close();
+    // Remove content synchronously, including when a tab signs out elsewhere.
+    panel.replaceChildren();
+    lastFocus = null;
+    pendingEmail = '';
+    interaction++;
     shareText = '';
     pickerContext = null;
     setRoute();
@@ -552,7 +560,7 @@ function visitForm(v, p) {
     v ? 'Edit morning' : 'Save a morning',
     `<form data-form="visit" data-id="${h(id)}" data-plan="${
       h(linked)
-    }"><label>Date<input type="date" name="date" value="${day}" max="${todayNY()}" required></label><label>Where we went<select name="cafeId" required>${
+    }" data-expected-day="${h(p?.date)}" data-expected-cafe="${h(p?.cafeId)}"><label>Date<input type="date" name="date" value="${day}" max="${todayNY()}" required></label><label>Where we went<select name="cafeId" required>${
       !picked && !custom ? '<option value="" selected disabled>Choose a place</option>' : ''
     }${
       places.map((c) =>
@@ -566,9 +574,12 @@ function visitForm(v, p) {
       custom ? h(v?.place) : ''
     }" placeholder="A walk around the Village"></label><label>Your note <small>Optional</small><textarea rows="2" name="note" maxlength="500" placeholder="One thing you remember…">${
       h(v?.notes[state.user.role])
-    }</textarea></label><label class="check-row"><input type="checkbox" name="featured" ${
-      v?.featured || (!v && !state.visits.length) ? 'checked' : ''
-    }> Feature on the gift screen</label>${submit('Save morning')}</form>${
+    }</textarea></label>${
+      state.user.role === 'runner' && todayNY() < '2026-12-25'
+        ? `<label class="check-row"><input type="checkbox" name="featured" ${
+          v?.featured || (!v && !state.visits.length) ? 'checked' : ''
+        }> Feature on the gift screen</label>` : ''
+    }${submit('Save morning')}</form>${
       v ? `<div class="sheet-footer">${action('delete-visit', 'Delete morning', 'text-link', id)}</div>` : ''
     }`,
     'Our mornings', v ? { parentVisit: id, returnAction: 'edit-visit' } : null,
@@ -583,9 +594,6 @@ function cafeForm(id, returnTo = '') {
   const usual = c ? c.usual : withPlan && pickerContext.type === 'usual';
   const exactMap = c && c.mapsUrl !== cafeSearchUrl(c.name) ? c.mapsUrl : '';
   const pickerName = withPlan && pickerContext.type === 'new' ? 'Somewhere new' : 'Add a café';
-  const savedOptions = withPlan ? state.cafes.filter(spot => !spot.archived && (
-    pickerContext.type === 'new' ? !spot.usual : pickerContext.type === 'usual' ? spot.usual : true
-  )) : [];
   openSheet(
     c ? 'Edit place' : pickerName,
     `<form data-form="cafe" data-id="${h(id)}" data-return="${returnTo}">
@@ -605,9 +613,7 @@ function cafeForm(id, returnTo = '') {
       ).join('')
     }</div></details><label class="check-row"><input type="checkbox" name="usual" ${usual ? 'checked' : ''}>
     Include in “Our usual”</label></details>${submit(withPlan ? 'Save café &amp; plan' : 'Save place')}</form>
-    ${savedOptions.length ? `<details class="saved-picks"><summary>Choose a saved café</summary><div>${savedOptions.map(spot =>
-      action('pick-saved-cafe', h(spot.name) + ' ' + icon('chevron', 15), 'saved-pick', spot.id)
-    ).join('')}</div></details>` : ''}`,
+    ${withPlan && pickerContext.canReturn ? action('back-to-picker', 'Back to cafés', 'text-link') : ''}`,
     withPlan ? '' : 'Places',
   );
 }
@@ -633,20 +639,21 @@ function pickSheet(type, selected = '', rid = '', draftDate = '') {
   const today = todayNY();
   const date = preferredDate < today ? today : preferredDate;
   const options = state.cafes.filter((c) => {
-    if (c.archived && c.id !== pid?.cafeId) return false;
+    if (c.archived) return false;
     if (type === 'usual') return c.usual;
     if (type === 'new') return !c.usual;
     if (type === 'place') return c.id === selected;
     return true;
   });
-  pickerContext = { type, rid, date };
-  if (type === 'new' || !options.length) {
+  pickerContext = { type, rid, date, selected, canReturn: options.length > 0 };
+  if (!options.length) {
     cafeForm('', 'plan');
     return;
   }
-  const single = options.length === 1 && !rid ? options[0] : null;
+  if (!options.some(c => c.id === selected)) selected = '';
+  const single = options.length === 1 && !rid && type !== 'new' ? options[0] : null;
   const title = rid ? 'Change the plan' : type === 'usual' ? 'Our usual' :
-    'Plan a morning';
+    type === 'new' ? 'Somewhere new' : 'Plan a morning';
   const opening = (c) => `<small class="opening" data-hours="${h(c.id)}">${icon('clock', 14)} ${h(hours(c, date))}</small>`;
   const choice = single
     ? `<div class="single-place"><input type="hidden" name="cafeId" value="${h(single.id)}">
@@ -696,6 +703,7 @@ function settings() {
   <section class="settings-block"><h3>${icon('bell', 17)} Morning nudges</h3><p>${copy[status]}</p>${
       status === 'available' ? action('enable-push', 'Enable notifications', 'secondary') : ''
     }</section>
+  ${removedPlaces()}
   <section class="settings-block"><h3>Home Screen</h3><p>In Safari, tap Share, then Add to Home Screen.</p></section>
   ${
       demo
@@ -726,15 +734,22 @@ async function showOpeningGift() {
       view.page !== 'today' || !view.automaticDate || new URL(location.href).searchParams.has('plan')) return;
   const pinned = state.visits.find(v => v.featured && !v.deleting);
   if (!pinned) return;
-  const request = store.claimGiftOpening(pinned.id);
+  const request = store.giftPending(pinned.id);
   giftRequest = request;
-  const opened = await request;
+  const pending = await request;
   if (giftRequest !== request) return;
   giftRequest = null;
-  if (opened && visit(pinned.id)?.featured) {
-    view.giftVisitId = pinned.id;
-    render();
-  }
+  if (!pending || document.hidden || sheet.open || !visit(pinned.id)?.featured) return;
+  view.giftVisitId = pinned.id;
+  render();
+  // Only consume the opening after a visible card has had a chance to paint.
+  // Interrupted checks and failed replies can then retry on the next Home visit.
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (document.hidden || sheet.open || view.giftVisitId !== pinned.id) return;
+    const card = main.querySelector('.ticket-wrap');
+    const rect = card?.getBoundingClientRect();
+    if (rect && rect.top < innerHeight && rect.bottom > 0) store.claimGiftOpening(pinned.id);
+  }));
 }
 function openLanding() {
   if (new URL(location.href).searchParams.has('plan')) return followDeepLink();
@@ -755,9 +770,14 @@ async function followDeepLink() {
   } else notify('This plan is unavailable.');
 }
 async function sendNudge(id, kind) {
-  const identity = oldUser;
+  const identity = oldUser, started = interaction;
   const result = await store.nudge(id, kind);
   if (oldUser !== identity) return;
+  if (started !== interaction || sheet.open || document.hidden || view.page !== 'today') {
+    // A response for an older action must never replace a draft or a newer share.
+    notify(result.message);
+    return;
+  }
   shareText = result.text;
   const notSent = result.status === 'unavailable' || result.status === 'failed';
   const accepted = result.status === 'sent' || result.status === 'already_sent';
@@ -792,7 +812,7 @@ const handlers = {
     const c = cafe(id);
     if (!c || c.archived) return;
     const planned = state.plans.some(p => p.cafeId === id && !savedPlanVisit(p));
-    openSheet('Remove this café?', `<p>${h(c.name)} will be removed from both of your café choices. You can restore it in Places.</p>
+    openSheet('Remove this café?', `<p>${h(c.name)} will be removed from both of your café choices. You can restore it in Settings.</p>
       ${planned ? '<p>You have a plan here. To change it, open the plan on Today.</p>' : ''}
       <form data-form="remove-cafe" data-id="${h(id)}">${submit('Remove café')}</form>${action('cafe', 'Keep café', 'text-link', id)}`);
   },
@@ -823,10 +843,12 @@ const handlers = {
   'add-cafe': () => cafeForm(''),
   'edit-cafe': (id) => cafeForm(id),
   'add-from-picker': () => {
-    pickerContext.date = panel.querySelector('[name=date]').value || pickerContext.date;
+    const form = panel.querySelector('[data-form=plan]');
+    pickerContext.date = form.elements.date.value || pickerContext.date;
+    pickerContext.selected = form.elements.cafeId.value;
     cafeForm('', 'plan');
   },
-  'pick-saved-cafe': (id) => pickSheet(pickerContext.rid ? 'all' : 'place', id, pickerContext.rid, panel.querySelector('[name=date]').value),
+  'back-to-picker': () => pickSheet(pickerContext.type, pickerContext.selected, pickerContext.rid, panel.querySelector('[name=date]').value),
   'edit-picker-cafe': () => {
     const form = panel.querySelector('[data-form=plan]');
     pickerContext.date = form.elements.date.value || pickerContext.date;
@@ -875,7 +897,7 @@ const handlers = {
     await store.signOut();
     pendingEmail = '';
     render();
-    notify('Signed out on this device.');
+    if (!state.error) notify('Signed out on this device.');
   },
   'private': async () => {
     sheet.close();
@@ -912,6 +934,7 @@ document.addEventListener('click', async (e) => {
   const openingVisit = !sheet.open && button.dataset.action === 'visit';
   // A delayed gift response must never move the screen after someone starts using it.
   giftRequest = null;
+  interaction++;
   button.disabled = true;
   try {
     await handler(button.dataset.id);
@@ -1045,11 +1068,13 @@ async function handleForm(form, values) {
       const saved = await store.saveVisit({
         id: id || undefined,
         planId: form.dataset.plan || undefined,
+        expectedDay: form.dataset.expectedDay || undefined,
+        expectedCafeId: form.dataset.expectedCafe || undefined,
         date: values.date,
         cafeId: custom ? null : values.cafeId,
         place: custom ? values.place : undefined,
-        note: values.note,
-        featured: values.featured === 'on',
+        note: id || values.note.trim() ? values.note : undefined,
+        featured: form.elements.featured && (id || values.featured) ? values.featured === 'on' : undefined,
       });
       if (owner !== oldUser || !form.isConnected || !sheet.open) break;
       if (view.page === 'today') selectMorning(values.date);
@@ -1118,6 +1143,7 @@ document.addEventListener('submit', async (event) => {
   }
 });
 window.addEventListener('popstate', () => {
+  interaction++;
   if (sheet.open) sheet.close();
   setRoute();
   render();
@@ -1126,20 +1152,25 @@ window.addEventListener('popstate', () => {
 let lastToday = todayNY(), lastGreeting = greetingNY();
 function refreshDay() {
   const next = todayNY();
-  if (lastToday !== next) {
+  const changed = lastToday !== next;
+  if (changed) {
     if (view.date === lastToday) view.automaticDate = true;
     leaveGift();
   }
   lastToday = next;
   lastGreeting = greetingNY();
+  document.documentElement.classList.toggle('backgrounded', document.hidden);
   if (state.user) render();
+  if (changed) showOpeningGift();
 }
+window.addEventListener('online', () => queueMicrotask(showOpeningGift));
 window.addEventListener('pageshow', refreshDay);
 window.setInterval(() => {
   if (!document.hidden && (todayNY() !== lastToday || greetingNY() !== lastGreeting)) refreshDay();
 }, 60000);
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { giftRequest = null; return; }
+  document.documentElement.classList.toggle('backgrounded', document.hidden);
+  if (document.hidden) { interaction++; giftRequest = null; return; }
   if (!sheet.open) leaveGift();
   refreshDay();
   showOpeningGift();

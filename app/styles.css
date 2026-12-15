@@ -1413,29 +1413,6 @@ textarea {
 .picker-tools .text-link {
   min-height: 44px;
 }
-.saved-picks {
-  margin-top: 16px;
-  border-top: 1px solid var(--line);
-}
-.saved-picks summary {
-  padding: 13px 0;
-  color: var(--wine);
-  font-size: 0.9rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-.saved-pick {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  min-height: 44px;
-  padding: 8px 3px;
-  border-top: 1px solid var(--line);
-  font-weight: 600;
-  text-align: left;
-}
 .hours-details {
   margin-bottom: 15px;
 }
@@ -2239,4 +2216,12 @@ p.form-error {
   .greeting .christmas-greeting {
     font-size: clamp(2rem, 10.7vw, 2.8rem);
   }
+}
+
+/* Hide private content when the OS backgrounds an installed app. */
+.backgrounded body, .backgrounded dialog, .backgrounded dialog::backdrop {
+  visibility: hidden;
+}
+.removed-places + .settings-block {
+  margin-top: 14px;
 }

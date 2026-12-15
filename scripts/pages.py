@@ -11,7 +11,19 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-PUBLIC = {"app": {".js", ".css"}, "assets": {".png", ".svg", ".jpg", ".jpeg", ".webp", ".avif", ".woff", ".woff2", ".ttf"}}
+# Explicit release inventory. A stray photo, test file or local export must
+# never become a public URL just because it has a supported extension.
+PUBLIC = """
+index.html manifest.webmanifest sw.js
+app/config.js app/demo.js app/gallery.js app/graphics.js app/photo-cache.js
+app/photo.js app/push-consent.js app/register-sw.js app/store.js app/styles.css
+app/ui.js app/visit-sheet.js
+assets/icon.svg assets/icon-180.png assets/icon-192.png assets/icon-512.png
+assets/bear-postmark.svg assets/village-cafe.webp
+assets/fonts/OFL-baskervville.txt assets/fonts/OFL-dm-sans.txt
+assets/fonts/baskervville-italic.ttf assets/fonts/baskervville-medium.ttf
+assets/fonts/dm-sans-semibold.ttf assets/fonts/dm-sans.ttf
+""".split()
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 mimetypes.add_type("application/javascript", ".js")
 
@@ -29,7 +41,7 @@ def public_config(require_live=False):
     if not (url or key or vapid):
         return None
     parsed = urlsplit(url)
-    if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
+    if (not re.fullmatch(r"https://[a-zA-Z0-9.-]+", url) or not parsed.hostname or parsed.username or parsed.password
             or parsed.path or parsed.query or parsed.fragment):
         raise ValueError("SUPABASE_URL must be an HTTPS project origin.")
     if not re.fullmatch(r"sb_publishable_[A-Za-z0-9_-]+", key):
@@ -54,20 +66,17 @@ def public_config(require_live=False):
 
 def inventory(require_live=False):
     files = {}
-    for name in ("index.html", "manifest.webmanifest", "sw.js"):
+    for name in PUBLIC:
         path = ROOT / name
-        if path.is_file():
-            files[name] = path.read_bytes()
-    for folder, extensions in PUBLIC.items():
-        for path in sorted((ROOT / folder).rglob("*")):
-            relative = path.relative_to(ROOT)
-            font_license = relative.parent.as_posix() == "assets/fonts" and path.match("OFL-*.txt")
-            if ((path.suffix.lower() in extensions or font_license) and path.is_file() and not path.is_symlink()
-                    and all(not part.startswith(".") for part in relative.parts)):
-                files[relative.as_posix()] = path.read_bytes()
+        if path.resolve() != path or not path.is_file():
+            raise ValueError("Invalid public file: " + name)
+        files[name] = path.read_bytes()
     config = public_config(require_live)
     if config:
         files["app/config.js"] = config
+        origin = os.environ["SUPABASE_URL"].strip().rstrip("/").encode("ascii")
+        files["index.html"] = files["index.html"].replace(
+            b"connect-src 'self';", b"connect-src 'self' " + origin + b";")
     # Home Screen icons can outlive the page cache. Give each artwork revision
     # a distinct URL while keeping the original available to older installs.
     touch_icon = "assets/icon-180.png"
@@ -81,9 +90,16 @@ def inventory(require_live=False):
         for name, data in sorted(files.items()):
             checksum.update(name.encode() + b"\0" + data + b"\0")
         public = ["./" + name for name in sorted(files) if name != "sw.js"]
+        # A CDN can serve an older asset while a new release propagates.
+        # The worker installs only if every response matches this exact build.
+        integrity = {
+            path: "sha256-" + base64.b64encode(hashlib.sha256(files[path[2:]]).digest()).decode("ascii")
+            for path in public
+        }
         sw = files["sw.js"].decode()
         sw = re.sub(r"^const RELEASE = .*?;$", "const RELEASE = '" + checksum.hexdigest()[:20] + "';", sw, flags=re.M)
         sw = re.sub(r"^const SHELL_FILES = .*?;$", lambda _: "const SHELL_FILES = " + json.dumps(public) + ";", sw, flags=re.M)
+        sw = re.sub(r"^const INTEGRITY = .*?;$", lambda _: "const INTEGRITY = " + json.dumps(integrity) + ";", sw, flags=re.M)
         files["sw.js"] = sw.encode()
     return files
 

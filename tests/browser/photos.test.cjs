@@ -11,6 +11,17 @@ test('both people can add photos to one morning and remove their own', async t =
   const page = await context.newPage();
   page.setDefaultTimeout(7000);
   const base = process.env.OUR_USUAL_DEMO_URL || 'http://localhost:4173/our_usual/';
+  // Inspect the original object type without bypassing connect-src or
+  // allowing fetch() on private photo URLs in the app's network policy.
+  await page.addInitScript(() => {
+    const create = URL.createObjectURL.bind(URL);
+    window.testPhotoTypes = new Map();
+    URL.createObjectURL = blob => {
+      const url = create(blob);
+      window.testPhotoTypes.set(url, blob.type);
+      return url;
+    };
+  });
   // Use only the fictional demo, including when checking a published build.
   await context.route('**/*.supabase.co/**', route => route.abort());
   await page.goto(base + '?demo=1');
@@ -29,7 +40,7 @@ test('both people can add photos to one morning and remove their own', async t =
       ctx.drawImage(img, 0, 0, 1, 1);
       return {
         width: img.naturalWidth, height: img.naturalHeight,
-        type: (await (await fetch(img.src)).blob()).type,
+        type: img.src.startsWith('data:') ? img.src.slice(5).split(';')[0] : window.testPhotoTypes.get(img.src),
         rgb: [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3),
       };
     });
@@ -145,7 +156,9 @@ test('both people can add photos to one morning and remove their own', async t =
   await viewer.waitFor({ state: 'hidden' });
   await page.locator('#sheet').waitFor({ state: 'hidden' });
   const revoked = await page.evaluate(urls => Promise.all(urls.map(async url => {
-    try { await fetch(url); return false; } catch { return true; }
+    const check = new Image();
+    check.src = url;
+    try { await check.decode(); return false; } catch { return true; }
   })), photoURLs);
   assert.ok(revoked.every(Boolean));
 

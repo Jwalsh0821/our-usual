@@ -3,7 +3,7 @@ const { after, before, test } = require('node:test');
 const { chromium, devices, webkit } = require('playwright');
 
 const base = process.env.OUR_USUAL_DEMO_URL || 'http://localhost:4173/our_usual/';
-const api = 'https://mock-gift.example.test';
+const api = new URL(base).origin;
 const christmas = '2026-12-25T15:00:00Z';
 const account = {
   runner: { user_id: 'giver', role: 'runner', name: 'Alex' },
@@ -34,9 +34,9 @@ async function phone(t, server, role, time = christmas, route = '') {
   await context.route('**/*.supabase.co/**', request => request.abort());
   await context.route('**/app/config.js', request => request.fulfill({
     contentType: 'application/javascript',
-    body: 'export const config = ' + JSON.stringify({ supabaseUrl: api, supabaseKey: 'mock-key' }),
+    body: 'export const config = ' + JSON.stringify({ supabaseUrl: api, supabaseKey: 'mock-key', vapidPublicKey: 'test-only' }),
   }));
-  await context.route(api + '/**', request => {
+  await context.route(url => url.origin === api && /^\/(auth|rest|functions|storage)\//.test(url.pathname), async request => {
     const path = new URL(request.request().url()).pathname;
     const json = value => request.fulfill({ json: value });
     if (path === '/rest/v1/rpc/gift_login_email') return json(role + '@example.test');
@@ -45,6 +45,21 @@ async function phone(t, server, role, time = christmas, route = '') {
       refresh_token: 'fixture-refresh', expires_in: 604800,
     });
     if (path === '/auth/v1/logout') return json({});
+    if (path.startsWith('/storage/')) {
+      server.photoRequest = { path, authorization: request.request().headers().authorization };
+      return request.fulfill({ contentType: 'image/jpeg', body: server.jpeg });
+    }
+    if (path === '/functions/v1/nudge') {
+      server.nudgeStarted = true;
+      await server.nudgeDelay;
+      return json({status:'unavailable'});
+    }
+    if (path === '/rest/v1/rpc/gift_pending') {
+      server.checks = (server.checks || 0) + 1;
+      await server.delay;
+      const id = request.request().postDataJSON().p_visit_id;
+      return json(role === 'writer' && !server.opened && id === first.id);
+    }
     if (path === '/rest/v1/rpc/claim_gift_opening') {
       const id = request.request().postDataJSON().p_visit_id;
       server.claims.push({ role, id });
@@ -54,13 +69,14 @@ async function phone(t, server, role, time = christmas, route = '') {
     }
     const tables = {
       approved_members: Object.values(account), cafes, plans: server.plans,
-      visits: server.visits, notes: [], visit_photos: [],
+      visits: server.visits, notes: [], visit_photos: server.withPhoto ?
+        [{ visit_id: later.id, id: 'sample', user_id: 'recipient', created_at: christmas }] : [],
     };
     const table = path.replace('/rest/v1/', '');
     return Object.hasOwn(tables, table) ? json(tables[table]) : request.abort();
   });
   const page = await context.newPage();
-  page.setDefaultTimeout(5000);
+  page.setDefaultTimeout(12000);
   await page.clock.setFixedTime(new Date(time));
   await page.goto(base + route);
   await signIn(page);
@@ -118,6 +134,7 @@ test('the recipient gets ordinary Home before Christmas and the pinned gift once
   await page.reload();
   await page.locator('.ticket-wrap').getByRole('heading', { name: cafes[0].name }).waitFor();
   await checkPlanAndLatest(page);
+  await waitForServer(() => server.opened);
   assert.deepEqual(server.claims, [{ role: 'writer', id: first.id }]);
   const otherPhone = await phone(t, server, 'writer');
   await checkPlanAndLatest(otherPhone);
@@ -139,5 +156,155 @@ test('opening history or a linked plan preserves the gift for the next Home open
   assert.deepEqual(server.claims, []);
   await fromNudge.goto(base);
   await fromNudge.locator('.ticket-wrap').getByRole('heading', { name: cafes[0].name }).waitFor();
+  await waitForServer(() => server.opened);
   assert.deepEqual(server.claims, [{ role: 'writer', id: first.id }]);
+});
+
+
+async function waitForServer(ready) {
+  for (let i = 0; i < 100 && !ready(); i++) await new Promise(resolve => setTimeout(resolve, 25));
+  assert.ok(ready());
+}
+
+test('leaving during a delayed gift check preserves the first opening', async t => {
+  const server = backend();
+  let release;
+  server.delay = new Promise(resolve => { release = resolve; });
+  const page = await phone(t, server, 'writer');
+  await waitForServer(() => server.checks === 1);
+  const replied = page.waitForResponse(response => response.url().endsWith('/gift_pending'));
+  await page.getByRole('button', {name:'Settings'}).click();
+  release();
+  await replied;
+  await page.getByRole('button', {name:'Close', exact:true}).click();
+  assert.equal(await page.locator('.ticket-wrap').count(), 0);
+  assert.deepEqual(server.claims, []);
+  await page.reload();
+  await page.locator('.ticket-wrap').waitFor();
+  await waitForServer(() => server.opened);
+  assert.equal(server.claims.length, 1);
+});
+
+test('a late nudge result leaves a draft and its original plan intact', async t => {
+  const server = backend();
+  server.plans = [{...next,day:'2026-12-25'}];
+  let release;
+  server.nudgeDelay = new Promise(resolve => { release = resolve; });
+  const page = await phone(t, server, 'runner');
+  await page.getByRole('button',{name:'Heading back'}).click();
+  await waitForServer(() => server.nudgeStarted);
+  await page.getByRole('button',{name:'Save this morning'}).click();
+  const form = page.locator('form[data-form="visit"]');
+  const draft = form.locator('textarea');
+  await draft.fill('A fictional draft');
+  release();
+  await page.locator('.sheet-status').filter({hasText:/notifications/}).waitFor();
+  assert.equal(await draft.inputValue(), 'A fictional draft');
+  assert.equal(await form.getAttribute('data-expected-day'), '2026-12-25');
+  assert.equal(await form.getAttribute('data-expected-cafe'), next.cafe_id);
+  assert.equal(await form.locator('[name=featured]').count(), 0);
+});
+
+test('signing out clears the signed-in view and personal storage even after reloading', async t => {
+  const server = backend();
+  const page = await phone(t, server, 'runner');
+  await checkPlanAndLatest(page);
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'Sign out and clear this device' }).click();
+  const check = async () => {
+    await page.getByLabel('Gift code',{exact:true}).waitFor();
+    assert.doesNotMatch(await page.locator('body').textContent(),/Alex|Sam|The Paper Cup|The Elm Counter|The Blue Saucer/);
+    assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter(k => /:(auth|private|pushOwner)$/.test(k))), []);
+  };
+  await check();
+  await page.reload();
+  await check();
+});
+
+test('Somewhere new offers saved choices first. Only Settings offers recovery of removed cafés', async t => {
+  const context = await browser.newContext({ ...devices['iPhone 13'], serviceWorkers: 'block' });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  page.setDefaultTimeout(12000);
+  await page.clock.setFixedTime(new Date('2026-12-18T13:00:00Z'));
+  await page.goto(base+'?demo=1');
+  const tap = action => page.locator('[data-action="'+action+'"]:visible').first().click();
+  const dialog = page.getByRole('dialog');
+  await page.locator('[data-action=pick][data-id=new]').click();
+  assert.equal(await dialog.locator('input[name=cafeId]').count(), 2);
+  assert.equal(await dialog.locator('input:checked').count(), 0);
+  assert.match(await dialog.innerText(),/7:30 AM/);
+  await dialog.locator('input[name=date]').fill('2026-12-19');
+  assert.match(await dialog.innerText(),/8:30 AM/);
+  await tap('add-from-picker');
+  await tap('back-to-picker');
+  assert.equal(await dialog.locator('input[name=date]').inputValue(),'2026-12-19');
+  await tap('close');
+  await page.locator('#phone-nav [data-id=places]').click();
+  await page.locator('[data-action=cafe][data-id="little-linden"]').click();
+  await tap('remove-cafe');
+  await dialog.locator('button[type=submit]').click();
+  await dialog.waitFor({state:'hidden'});
+  assert.doesNotMatch(await page.locator('main').textContent(),/Little Linden|Removed places|Restore a café/);
+  await page.locator('#phone-nav [data-id=today]').click();
+  await page.locator('[data-action=pick][data-id=new]').click();
+  assert.doesNotMatch(await dialog.innerText(),/Little Linden/);
+  assert.equal(await dialog.locator('input:checked').count(), 0);
+  await tap('close');
+  await page.locator('#phone-nav [data-id=mornings]').click();
+  await page.locator('.history-list').getByText('Little Linden').first().waitFor();
+  await tap('settings');
+  await dialog.getByText('Restore a café').click();
+  await dialog.getByRole('button',{name:/Little Linden/}).click();
+  await tap('restore-cafe');
+  await page.locator('[data-action=cafe][data-id="little-linden"]').waitFor();
+});
+
+
+test('a private thumbnail needs authentication, works offline, then disappears on sign-out', async t => {
+  const server = backend();
+  server.withPhoto = true;
+  const page = await phone(t, server, 'runner');
+  await checkPlanAndLatest(page);
+  server.jpeg = Buffer.from(await page.evaluate(() =>
+    document.createElement('canvas').toDataURL('image/jpeg').split(',')[1]), 'base64');
+  const open = () => page.locator('.recent-section .archive-row').first().click();
+  const thumb = page.locator('.gallery-tile img');
+  const count = () => page.evaluate(async origin => {
+    const key = 'our-usual:' + location.pathname + ':' + origin + ':photos';
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open(key);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      return await new Promise((resolve, reject) => {
+        const request = db.transaction('private').objectStore('private').count();
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    } finally { db.close(); }
+  }, api);
+  const close = () => page.getByRole('button', {name:'Close',exact:true}).click();
+  await open();
+  await thumb.waitFor();
+  assert.deepEqual(server.photoRequest, {
+    path: '/storage/v1/object/authenticated/morning-photos/later/recipient/sample.jpg',
+    authorization: 'Bearer fixture-runner',
+  });
+  assert.equal(await count(), 1);
+  await close();
+  await page.context().setOffline(true);
+  await page.getByText(/Offline reading/).waitFor();
+  await open();
+  await thumb.waitFor();
+  assert.match(await thumb.getAttribute('src'), /^data:image\/jpeg/);
+  await close();
+  await page.getByRole('button', {name:'Settings'}).click();
+  await page.getByRole('button', {name:'Sign out and clear this device'}).click();
+  await page.getByLabel('Gift code', {exact:true}).waitFor();
+  await page.getByText('Signed out on this device.', {exact:true}).waitFor();
+  assert.equal(await count(), 0);
+  assert.equal(await page.locator('[src^="blob:"],[src^="data:image/jpeg"]').count(), 0);
+  assert.doesNotMatch(await page.locator('body').textContent(),/Alex|Sam|The Elm Counter/);
 });

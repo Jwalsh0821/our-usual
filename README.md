@@ -36,14 +36,14 @@ npx --yes supabase@2 db push
 
 ### 5. Prepare her first screen
 
-The recipient sees the featured morning once on her first online opening of Today on or after December 25, 2026 in New York. The app remembers that opening across devices. Both accounts can use Today before Christmas and keep saving new mornings. The giver can check the gift memory anytime in **Our mornings**.
+The recipient sees the featured morning once on her first online opening of Today on or after December 25, 2026 in New York. The server checks eligibility first and records the opening after the card is visible. An interrupted check can be retried. Both accounts can use Today before Christmas and keep saving new mornings. The giver can check the gift memory anytime in **Our mornings**.
 
 - If you have the prepared `private/first-cafe.sql` on your Mac, paste its contents into the private Supabase **SQL Editor** and click **Run**. This adds the first café to **Our usual** and pins the visit with its recorded date. The file stays on your Mac and is excluded from Git and the deployed website.
-- Sign in at the ordinary Pages URL with your own gift code. Open the saved memory in **Our mornings** and choose **Add a note** if you want to write something for her. If you're setting up a fresh copy without a private seed, use **Places → Add a place**, then **Our mornings → Save a morning**, pick the actual date and place, and check **Feature on the gift screen**.
-- If you have a picture from that morning, open the saved memory and tap **Add a photo → Choose a photo → Save photo**. Both of you can add pictures over time and remove ones you added. Pictures open inside the memory.
+- Sign in at the ordinary Pages URL with your own gift code. Open the saved memory in **Our mornings** and choose **Add a note** if you want to write something for her. If you're setting up a fresh copy without a private seed, use **Places → Add a place**, then **Our mornings → Save a morning**, pick the actual date and place, and check **Feature on the gift screen** using the giver account before December 25.
+- If you have a picture from that morning, open the saved memory and tap **Add photos → Choose photos → Save photo**. Both of you can add pictures over time and remove ones you added. Pictures open inside the memory.
 - On iPhone, drag the handle at the top of a saved morning up or down, or tap it to switch sizes. To delete an entry, open **Our mornings → the morning → Edit morning → Delete morning** and confirm the place and date. This also removes its notes and photos for both people.
-- Add another café before giving the gift under **Places → Add a place**. The name is enough. Under **Café details** you can add opening times, a specific Apple Maps link, or mark a favorite. When a place has no listing link, the app searches Apple Maps by name in the West Village. You can also add a café while planning under **Somewhere new**. A future plan becomes a visit when one of you saves the morning.
-- To change a test entry, open **Places**, tap the café, and select **Edit place** or **Remove café**. Removed cafés can be restored under **Removed places**. Their saved mornings and existing plans stay available. On **Today**, use **Change plan** to pick a different café or date, or **Cancel plan** to clear that morning.
+- Add another café before giving the gift under **Places → Add a place**. The name is enough. Under **Café details** you can add opening times, a specific Apple Maps link, or mark a favorite. When a place has no listing link, the app searches Apple Maps by name in the West Village. **Somewhere new** shows your saved alternatives for that day. Use **Add a new café** to enter another spot. A future plan becomes a visit when one of you saves the morning.
+- To change a test entry, open **Places**, tap the café, and select **Edit place** or **Remove café**. Removed cafés disappear from Places and new choices. Go to **Settings → Restore a café**, select the café and tap **Restore café** to bring it back. Their saved mornings and existing plans stay available. On **Today**, use **Change plan** to pick a different café or date, or **Cancel plan** to clear that morning.
 
 ### 6. Test the gift and make the card
 
@@ -51,6 +51,18 @@ The recipient sees the featured morning once on her first online opening of Toda
 2. Read a saved morning, switch to Airplane Mode and reopen it. Reconnect and confirm the app can load changes. During an active plan for today, try a nudge and open the Messages draft. For optional lock-screen delivery, finish the **Web Push** section of the [backend guide](supabase/README.md#web-push-optional), then test between the two installed apps.
 3. On December 24, open the app once more. A quiet Free project can pause after a week. If needed, use **Resume project** in Supabase and test the sign-in again. [Project pausing](https://supabase.com/docs/guides/platform/free-project-pausing)
 4. Give Codex the ordinary live Pages URL to generate the printable **“Pick our next morning?”** QR card. Give her the card and her own code together. Her first scan opens the sign-in screen. Home Screen installation and notifications can wait until she wants them.
+
+## Updating an existing installation
+
+Apply pending Supabase migrations before publishing Pages. In particular, the December update requires `202612140001_morning_safety.sql` for checked plan saves and the gift eligibility check. Projects set up in the SQL Editor can run that file there once. Do not rerun the original enrollment or seed scripts. Open the app online, close all of its tabs and Home Screen windows, then reopen to use the fully cached release.
+
+## Privacy boundaries
+
+- Keep both reusable sign-in codes and any printed card with a code private. The QR itself contains the ordinary site address. Use neutral Git commit attribution for a public repository. Review staged files and metadata before pushing.
+- The Pages package includes only the files listed in `scripts/pages.py`. Its network policy allows the site and its own configured Supabase project. Only the public app shell goes in the service worker cache. New client files need an explicit entry in the release list.
+- The two approved members can read each other’s notes and photos. The private Storage bucket requires member access. Camera files are resized and re-encoded locally to JPEG. Uploaded files use generated IDs. The service enforces access controls. It does not provide end-to-end encryption.
+- The signed-in device keeps session information, mornings and opened images for offline reading. Use **Settings → Sign out and clear this device** before sharing the device. A device without a connection cannot receive remote deletions until it reconnects. Keep other projects on the same Pages hostname trusted because browser storage is shared across that origin.
+- Test opt-in push on real phones. The worker checks a local fingerprint of the opted-in subscription before displaying generic text. An offline sign-out removes that local permission even if the push provider cannot be reached.
 
 ## Local preview and checks
 

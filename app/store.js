@@ -1,6 +1,7 @@
 import { config } from './config.js';
 import { initialDemo } from './demo.js';
 import { photoCache } from './photo-cache.js';
+import { setPushConsent } from './push-consent.js';
 
 const apiBase = config.supabaseUrl.replace(/\/$/, '');
 const configured = Boolean(apiBase && config.supabaseKey);
@@ -20,9 +21,11 @@ const empty = () => ({ cafes: [], plans: [], visits: [], memberNames: {} });
 const subscribers = new Set();
 const state = { mode: 'live', user: null, online: navigator.onLine, error: '', ...empty() };
 let syncVersion = 0;
+let sessionVersion = 0;
 let pushEnabled = false;
 let initialized = false;
 let refreshesInFlight = 0;
+const cacheWarning = 'Offline reading is unavailable. Free up space on this device and reconnect.';
 
 export function todayNY(at = new Date()) {
   const parts = Object.fromEntries(dateFormatter.formatToParts(at).map(p => [p.type, p.value]));
@@ -90,6 +93,18 @@ function update(fields) {
   }
 }
 
+// A server receipt remains valid even when the device has no space for a copy.
+// Discard any older snapshot so reopening offline cannot resurrect deleted data.
+function publishPrivate(data, error = '') {
+  try {
+    write('private', data);
+  } catch {
+    try { localStorage.removeItem(key('private')); } catch { /* Storage is unavailable. */ }
+    error = [cacheWarning, error].filter(Boolean).join(' ');
+  }
+  update({ ...data, error });
+}
+
 function order(data) {
   data.plans.sort((a, b) => a.date.localeCompare(b.date));
   data.visits.sort((a, b) => b.date.localeCompare(a.date));
@@ -151,12 +166,22 @@ function persistSession(auth) {
     expires: auth.expires_at || Math.floor(Date.now() / 1000) + auth.expires_in });
 }
 
+async function clearPrivatePhotos() {
+  if (typeof indexedDB === 'undefined') return true;
+  // A connection can close during a tab switch. Retry before warning at sign-out.
+  const clear = () => photoFiles('private', files => files.clear());
+  try { await clear(); }
+  catch { try { await clear(); } catch { return false; } }
+  return true;
+}
+
 function clearPrivate() {
+  ++sessionVersion;
   ++syncVersion;
   pushEnabled = false;
   for (const name of ['auth', 'private', 'pushOwner']) localStorage.removeItem(key(name));
   if (state.mode === 'live') update({ user: null, ...empty(), error: '' });
-  return photoFiles('private', files => files.clear()).catch(() => {});
+  return Promise.all([clearPrivatePhotos(), setPushConsent(null)]);
 }
 
 async function session() {
@@ -253,8 +278,7 @@ async function refresh() {
       plans: plans.map(planFromRow),
       visits: visits.map(v => visitFromRow(v, notesByVisit[v.id], photosByVisit[v.id])),
     };
-    write('private', data);
-    update({ ...data, error: photos ? '' : 'Photos couldn’t refresh. They’ll try again when connected.' });
+    publishPrivate(data, photos ? '' : 'Photos couldn’t refresh. They’ll try again when connected.');
   } catch (error) {
     if (version !== syncVersion || state.mode !== 'live' || read('auth')?.userId !== userId) return;
     if (error.status === 401 || error.status === 403) clearPrivate();
@@ -272,6 +296,11 @@ function backgroundRefresh() {
 function showLive() {
   const auth = read('auth');
   const cached = read('private');
+  if (!cached && state.mode === 'live' && state.user && state.user.id === auth?.userId) {
+    // A full device may have only the current in-memory copy.
+    update({ error: cacheWarning });
+    return;
+  }
   const allowed = auth && cached?.user?.id === auth.userId;
   update({ mode: 'live', user: null, ...empty(), ...(allowed ? cached : {}), error: '' });
 }
@@ -290,14 +319,20 @@ async function init() {
   window.addEventListener('storage', event => {
     if (state.mode === 'demo' && event.key === key('demo')) showDemo();
     if (state.mode === 'live' && (!event.key || event.key === key('auth'))) {
-      if (!read('auth')) { ++syncVersion; pushEnabled = false; showLive(); }
-      else if (!state.user || state.user.id !== read('auth').userId) { showLive(); backgroundRefresh(); }
+      const auth = read('auth');
+      if (!auth || auth.userId !== state.user?.id) {
+        ++sessionVersion;
+        ++syncVersion;
+        pushEnabled = false;
+        showLive();
+        if (auth) { backgroundRefresh(); checkPush(); }
+      }
     }
     if (state.mode === 'live' && event.key === key('private')) showLive();
   });
   for (const event of ['online', 'offline']) window.addEventListener(event, () => {
     update({ online: navigator.onLine });
-    if (navigator.onLine) backgroundRefresh();
+    if (navigator.onLine) { backgroundRefresh(); checkPush(true); }
   });
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) { backgroundRefresh(); checkPush(); }
@@ -314,12 +349,12 @@ async function init() {
 
 function patchPrivateCache(userId, apply) {
   if (state.mode !== 'live' || state.user?.id !== userId || read('auth')?.userId !== userId) return;
-  const cached = read('private');
+  const { user, memberNames, cafes, plans, visits } = state;
+  const cached = read('private') || structuredClone({ user, memberNames, cafes, plans, visits });
   if (cached?.user?.id !== userId) return;
   ++syncVersion;
   const data = order({ ...cached, ...apply(cached) });
-  write('private', data);
-  update(data);
+  publishPrivate(data);
 }
 
 async function afterWrite(fn, confirmedChange) {
@@ -337,13 +372,17 @@ async function rpc(method, body, token) {
   try {
     return await request('/rest/v1/rpc/' + method, { method: 'POST', body, token });
   } catch (error) {
+    const savingVisit = method === 'save_visit' || method === 'save_visit_checked';
+    if (method === 'set_plan' && error.message.includes('This café has been archived')) {
+      throw Error('This café was removed. Choose another or restore it in Settings.');
+    }
     if (error.code === '23505' && method === 'set_plan') {
       throw Error('There is already a plan for this date. Choose another date or open the existing plan.');
     }
-    if (error.code === '23505' && method === 'save_visit') {
+    if (error.code === '23505' && savingVisit) {
       throw Error('A morning is already saved for this date or plan. Open it in Our mornings.');
     }
-    if (error.code === '23503' && method === 'save_visit' && body.p_plan_id) {
+    if (error.code === '23503' && savingVisit && body.p_plan_id) {
       throw Error('This plan is no longer available. You can still save a morning in Our mornings.');
     }
     if (error.code === 'P0002' && method === 'set_plan' && body.p_id) {
@@ -353,7 +392,7 @@ async function rpc(method, body, token) {
   }
 }
 
-async function claimGiftOpening(visitId) {
+async function giftOpening(visitId, acknowledge) {
   const { mode, user } = state;
   const eligible = () => user?.role === 'writer' && state.mode === mode && state.user?.id === user.id &&
     state.visits.some(visit => visit.id === visitId && visit.featured && !visit.deleting);
@@ -362,15 +401,15 @@ async function claimGiftOpening(visitId) {
     if (mode === 'demo') {
       return await exclusive('demo-gift-opening', () => {
         if (!eligible() || read('demoGiftOpened')) return false;
-        write('demoGiftOpened', true);
+        if (acknowledge) write('demoGiftOpened', true);
         return true;
       });
     }
     if (!navigator.onLine || todayNY() < '2026-12-25') return false;
     const auth = await memberSession(user.id);
     if (!eligible()) return false;
-    const claimed = await rpc('claim_gift_opening', { p_visit_id: visitId }, auth.access);
-    return claimed === true && eligible() && read('auth')?.userId === user.id;
+    const result = await rpc(acknowledge ? 'claim_gift_opening' : 'gift_pending', { p_visit_id: visitId }, auth.access);
+    return result === true && eligible() && read('auth')?.userId === user.id;
   } catch {
     // Home remains available if the gift receipt service cannot be reached.
     return false;
@@ -484,7 +523,7 @@ async function setPlan({ date, cafeId, id }) {
     if (sameDay && sameDay !== plan) throw Error('There is already a plan for this date.');
     if (data.visits.some(v => v.date === date || (plan && v.planId === plan.id))) throw Error('This morning is saved. Edit it in Our mornings.');
     if (plan?.cafeId !== cafeId && data.cafes.find(c => c.id === cafeId)?.archived) {
-      throw Error('This café has been archived. Pick another café or restore it in Places.');
+      throw Error('This café has been archived. Pick another café or restore it in Settings.');
     }
     if (!plan) { plan = { id: crypto.randomUUID() }; data.plans.push(plan); }
     Object.assign(plan, { date, cafeId });
@@ -514,7 +553,7 @@ function applyNote(visit, role, text) {
   if (text == null) return;
   if (text.trim()) visit.notes[role] = text.trim(); else delete visit.notes[role];
 }
-async function saveVisit({ id, planId, date, cafeId, place, note, featured }) {
+async function saveVisit({ id, planId, date, cafeId, place, note, featured, expectedDay, expectedCafeId }) {
   requireMember();
   if (checkDate(date) > todayNY()) throw Error('Save the morning after it happens.');
   const cafe = cafeId && state.cafes.find(c => c.id === cafeId);
@@ -522,15 +561,38 @@ async function saveVisit({ id, planId, date, cafeId, place, note, featured }) {
   const title = (place || cafe?.name || '').trim();
   if (!title) throw Error('Choose a café or write where you went.');
   const role = state.user.role;
+  // Saving a morning twice is a retry. Only Edit may erase a note or unpin a visit.
+  if (!id) {
+    if (!note?.trim()) note = null;
+    if (!featured) featured = null;
+  }
+  const fromPlan = !id && Boolean(planId);
+  if (fromPlan) {
+    const original = state.plans.find(p => p.id === planId);
+    expectedDay ??= original?.date;
+    expectedCafeId ??= original?.cafeId;
+    if (!expectedDay || !expectedCafeId) throw Error('This plan is no longer available. Open Today to check the plan.');
+  }
   if (state.mode === 'demo') return writeDemo(data => {
     const byPlan = planId && data.visits.find(v => v.planId === planId);
     const byDay = data.visits.find(v => v.date === date);
     let visit = id ? data.visits.find(v => v.id === id) : byPlan || byDay;
-    if (id && !visit) throw Error('This morning could not be found.');
+    if (id && (!visit || (planId && visit.planId !== planId))) throw Error('This morning has changed. Open it again before editing.');
     if (byDay && byDay !== visit) throw Error('A morning is already saved on this date.');
-    if (planId && !data.plans.some(p => p.id === planId)) throw Error('This plan could not be found.');
+    const linked = planId && data.plans.find(p => p.id === planId);
+    if (planId && !linked) throw Error('This plan could not be found.');
+    if (fromPlan && (linked.date > todayNY() || linked.date !== expectedDay || linked.cafeId !== expectedCafeId)) {
+      throw Error('The plan has changed. Reopen it before saving.');
+    }
     if (byPlan && byPlan !== visit) throw Error('This plan already has a saved morning.');
     if (!id && visit && (visit.place !== title || visit.cafeId !== (cafeId || null) || visit.planId !== (planId || null) || visit.date !== date)) throw Error('There’s already a morning here. Open it to make changes.');
+    if (!id && visit) {
+      if (note && visit.notes[role] && visit.notes[role] !== note.trim()) {
+        throw Error('You already added a note. Open the saved morning to edit it.');
+      }
+      applyNote(visit, role, note);
+      return visit.id;
+    }
     if (!visit) { visit = { id: crypto.randomUUID(), notes: {}, featured: false }; data.visits.push(visit); }
     Object.assign(visit, { date, cafeId: cafeId || null, place: title, planId: planId || visit.planId || null });
     if (featured === true) data.visits.forEach(v => { v.featured = v === visit; });
@@ -538,14 +600,16 @@ async function saveVisit({ id, planId, date, cafeId, place, note, featured }) {
     applyNote(visit, role, note);
     return visit.id;
   });
-  return afterWrite(token => rpc('save_visit', { p_day: date, p_cafe_id: cafeId || null, p_place: title,
-    p_plan_id: planId || null, p_id: id || null, p_featured: featured ?? null, p_note: note ?? null }, token), (cached, row) => {
-      const previous = cached.visits.find(v => v.id === row.id);
-      const saved = visitFromRow(row, { ...previous?.notes }, previous?.photos);
-      applyNote(saved, role, note);
-      if (saved.featured) cached.visits.forEach(v => { v.featured = false; });
-      return { visits: replaceRecord(cached.visits, saved) };
-    });
+  const body = { p_day: date, p_cafe_id: cafeId || null, p_place: title,
+    p_plan_id: planId || null, p_id: id || null, p_featured: featured ?? null, p_note: note ?? null };
+  if (fromPlan) Object.assign(body, { p_expected_day: expectedDay, p_expected_cafe_id: expectedCafeId });
+  return afterWrite(token => rpc(fromPlan ? 'save_visit_checked' : 'save_visit', body, token), (cached, row) => {
+    const previous = cached.visits.find(v => v.id === row.id);
+    const saved = visitFromRow(row, { ...previous?.notes }, previous?.photos);
+    applyNote(saved, role, note);
+    if (saved.featured) cached.visits.forEach(v => { v.featured = false; });
+    return { visits: replaceRecord(cached.visits, saved) };
+  });
 }
 async function saveNote(visitId, body) {
   requireMember();
@@ -773,13 +837,15 @@ async function requestCode(email) {
 }
 async function signIn(email, code) {
   requireConnection();
+  const attempt = ++sessionVersion;
   const auth = await request('/auth/v1/verify', {
     method: 'POST', body: { email: email.trim(), token: code.trim(), type: 'email' },
   });
-  await openPrivateSession(auth);
+  await openPrivateSession(auth, attempt);
 }
 async function signInWithGiftCode(input) {
   requireConnection();
+  const attempt = ++sessionVersion;
   const invalidCode = 'That gift code didn’t work. Check the letters and numbers and try again.';
   const password = input.trim().toUpperCase().replace(/[\s-]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
   if (!/^[0-9A-HJKMNP-TV-Z]{20}$/.test(password)) throw Error(invalidCode);
@@ -795,14 +861,19 @@ async function signInWithGiftCode(input) {
     if ([400, 401, 403, 422].includes(error.status)) throw Error(invalidCode);
     throw error;
   }
-  await openPrivateSession(auth);
+  await openPrivateSession(auth, attempt);
 }
-async function openPrivateSession(auth) {
-  await clearPrivate();
+async function openPrivateSession(auth, attempt) {
+  // A delayed response must never restore a session after sign-out.
+  if (attempt !== sessionVersion) throw Error('Your sign-in changed. Try again.');
+  const clearing = clearPrivate();
+  const version = sessionVersion;
+  await clearing;
+  if (version !== sessionVersion || read('auth')) throw Error('Your sign-in changed. Try again.');
   persistSession(auth);
   liveMode();
   await refresh();
-  if (!state.user) throw Error(state.error || 'Sign in again to open your mornings.');
+  if (version !== sessionVersion || state.user?.id !== auth.user.id) throw Error(state.error || 'Sign in again to open your mornings.');
   await checkPush();
 }
 function pushStatus() {
@@ -815,15 +886,26 @@ function pushStatus() {
   if (Notification.permission === 'denied') return 'blocked';
   return pushEnabled ? 'enabled' : 'available';
 }
-async function checkPush() {
+function currentSession(userId, version) {
+  return sessionVersion === version && state.mode === 'live' && state.user?.id === userId && read('auth')?.userId === userId;
+}
+async function checkPush(reconnect = false) {
   if (!state.user || !['available', 'enabled'].includes(pushStatus())) return;
-  const userId = state.user.id;
+  const userId = state.user.id, version = sessionVersion;
+  const ownsPush = () => currentSession(userId, version) && read('pushOwner') === userId;
   try {
     const registration = await navigator.serviceWorker.getRegistration(new URL('../', import.meta.url));
     const sub = await registration?.pushManager.getSubscription();
-    if (state.user?.id !== userId) return;
-    const enabled = Boolean(sub && read('pushOwner') === userId);
+    if (!currentSession(userId, version)) return;
+    const optedIn = Boolean(sub && ownsPush());
+    const stored = optedIn ? await setPushConsent(sub, ownsPush) : await setPushConsent(null);
+    if (!currentSession(userId, version)) return;
+    const enabled = optedIn && stored && ownsPush();
     if (pushEnabled !== enabled) { pushEnabled = enabled; emit(); }
+    if (reconnect && enabled) {
+      const auth = await memberSession(userId);
+      if (ownsPush()) await rpc('register_push', { p_subscription: sub.toJSON() }, auth.access);
+    }
   } catch { /* The browser may disable push in private browsing. */ }
 }
 async function enablePush() {
@@ -834,9 +916,11 @@ async function enablePush() {
   if (status === 'unconfigured') throw Error('Push notifications haven’t been set up for this app. You can use Messages.');
   if (status === 'unsupported') throw Error('This browser can’t receive push notifications. You can use Messages.');
   if (status === 'blocked') throw Error('Allow notifications for Our Usual in your device settings.');
-  const userId = state.user.id;
+  const userId = state.user.id, version = sessionVersion;
+  const current = () => currentSession(userId, version);
   // Keep the permission request directly within the opt-in button’s activation.
   if (await Notification.requestPermission() !== 'granted') throw Error('Notifications are off. You can still use Messages.');
+  if (!current()) throw Error('Your sign-in changed. Try again.');
   const registration = await navigator.serviceWorker.getRegistration(new URL('../', import.meta.url));
   if (!registration?.active) throw Error('The app is still getting ready. Try enabling nudges again in a moment.');
   const encodedKey = config.vapidPublicKey.replace(/-/g, '+').replace(/_/g, '/');
@@ -845,38 +929,55 @@ async function enablePush() {
     await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: serverKey });
   const auth = await memberSession(userId);
   await rpc('register_push', { p_subscription: sub.toJSON() }, auth.access);
-  if (state.user?.id === userId && state.mode === 'live') {
+  if (!current()) throw Error('Your sign-in changed. Try again.');
+  try {
     write('pushOwner', userId);
-    pushEnabled = true;
-    emit();
+    if (!await setPushConsent(sub, current)) throw Error('Consent unavailable.');
+  } catch {
+    if (!current()) throw Error('Your sign-in changed. Try again.');
+    localStorage.removeItem(key('pushOwner'));
+    pushEnabled = false;
+    await Promise.all([
+      setPushConsent(null),
+      rpc('unregister_push', { p_endpoint: sub.endpoint }, auth.access).catch(() => {}),
+    ]);
+    throw Error('Couldn’t save notification settings. Free up space on this device and try again.');
   }
+  if (!current()) throw Error('Your sign-in changed. Try again.');
+  pushEnabled = true;
+  emit();
 }
 
 async function signOut() {
   const auth = read('auth');
   const purge = clearPrivate();
+  const version = sessionVersion;
+  const signedOut = () => sessionVersion === version && !read('auth');
   localStorage.removeItem(key('demo'));
   sessionStorage.removeItem(key('demoRole'));
   liveMode();
-  await Promise.all([purge, photoFiles('demo', files => files.clear()).catch(() => {})]);
+  const [[photosCleared, consentCleared]] = await Promise.all([purge, photoFiles('demo', files => files.clear()).catch(() => {})]);
+  const warnings = [];
+  if (!photosCleared || !consentCleared) warnings.push('Couldn’t clear all offline data. Clear website data for this site in Settings.');
   // Detach the browser endpoint even when remote sign-out is unreachable.
   let registration, sub;
   try {
     registration = await navigator.serviceWorker?.getRegistration(new URL('../', import.meta.url));
     sub = await registration?.pushManager?.getSubscription();
-    if (sub) await sub.unsubscribe();
+    if (sub && signedOut()) await sub.unsubscribe();
   } catch { /* A device can go offline before its push subscription detaches. */ }
   try {
     const notifications = await registration?.getNotifications?.();
-    notifications?.forEach(n => n.close());
+    if (signedOut()) notifications?.forEach(n => n.close());
   } catch { /* Local account data has already been cleared. */ }
   if (auth && navigator.onLine) {
     try {
-      if (sub) await rpc('unregister_push', { p_endpoint: sub.endpoint }, auth.access);
+      if (sub && signedOut()) await rpc('unregister_push', { p_endpoint: sub.endpoint }, auth.access);
     } catch { /* Expired endpoints are pruned by the sender. */ }
     try { await request('/auth/v1/logout?scope=local', { method: 'POST', token: auth.access }); }
-    catch { update({ error: 'Signed out on this device. Server sign-out could not be confirmed.' }); }
+    catch { warnings.push('Server sign-out could not be confirmed.'); }
   }
+  if (warnings.length && signedOut()) update({ error: 'Signed out on this device. ' + warnings.join(' ') });
 }
 
 const nudgeResults = {
@@ -935,7 +1036,9 @@ async function nudge(planId, kind) {
 
 export const store = {
   state, configured, emailCodes: config.emailCodes === true, init, refresh, setPlan, saveVisit, saveNote, deleteVisit,
-  claimGiftOpening, addPhoto, loadPhoto, loadPhotoBytes, removePhoto,
+  giftPending: id => giftOpening(id, false),
+  claimGiftOpening: id => giftOpening(id, true),
+  addPhoto, loadPhoto, loadPhotoBytes, removePhoto,
   saveCafe, setCafeArchived, cancelPlan, requestCode, signIn, signInWithGiftCode, signOut, enablePush, pushStatus, nudge,
   subscribe(fn) { subscribers.add(fn); return () => subscribers.delete(fn); },
   enterDemo() {

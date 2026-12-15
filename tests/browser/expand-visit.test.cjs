@@ -47,6 +47,8 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }
     const button = name => sheet.getByRole('button', { name, exact: true });
     await open.click();
     await button('Expand morning').waitFor();
+    // The entrance animation temporarily transforms even the 44px hit area.
+    await sheet.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
     assert.equal(await toggle.innerText(), '');
     assert.ok((await toggle.boundingBox()).height >= 44);
     const compact = await sheet.boundingBox();
