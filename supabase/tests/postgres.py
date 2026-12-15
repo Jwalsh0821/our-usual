@@ -125,6 +125,38 @@ def check_duplicate_saves(cafe):
     print("PASS duplicate saves preserve notes and the gift selection; explicit edits can still clear them")
 
 
+def check_plan_choices(cafe, other):
+    def conflict(query, person, code="40001"):
+        # The app distinguishes an occupied date from an out-of-date edit.
+        sql("\\set VERBOSITY verbose\n" + query, person, expected_error=code + ":")
+
+    day, later = f"{TODAY}+6", f"{TODAY}+7"
+    create = f"select (set_plan({day},'{cafe}')).id"
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        choices = list(pool.map(lambda user: sql(create, user), (WRITER, RUNNER)))
+    assert choices[0] == choices[1]
+    plan = choices[0]
+    conflict(f"select set_plan({day},'{other}')", WRITER, "23505")
+    assert sql(f"select cafe_id from plans where id='{plan}'", WRITER) == cafe
+
+    change = f"select (set_plan_checked({day},'{other}','{plan}',{day},'{cafe}')).id"
+    sql(change, THIRD, denied=True)
+    sql(change, role="anon", denied=True)
+    assert sql(change, WRITER) == sql(change, WRITER) == plan
+    # The other phone's stale edit should not undo the new café or date.
+    conflict(f"select set_plan_checked({later},'{cafe}','{plan}',{day},'{cafe}')", RUNNER)
+    conflict(f"select set_plan_checked({later},'{cafe}','{plan}',null,'{other}')", RUNNER)
+    move = f"select (set_plan_checked({later},'{other}','{plan}',{day},'{other}')).id"
+    assert sql(move, RUNNER) == sql(move, RUNNER) == plan
+    conflict(f"select set_plan_checked({day},'{cafe}','{plan}',{day},'{other}')", WRITER)
+    assert sql(f"select cafe_id from plans where day={later} and id='{plan}'", WRITER) == other
+    assert sql(f"select count(*) from plans where day={day}", RUNNER) == "0"
+    sql(f"select cancel_plan('{plan}',{later},'{other}')", WRITER)
+    conflict(move, RUNNER)
+    assert sql(f"select count(*) from plans where day in ({day},{later})", WRITER) == "0"
+    print("PASS plan creation retries, occupied dates, confirmed changes and stale edits across both phones")
+
+
 def check_plan_snapshot(cafe, other):
     # A form remains open on one phone while the other moves or changes its plan.
     today = "2031-05-01"
@@ -227,6 +259,7 @@ def run():
     sql(f"select set_plan({TODAY},'{cafe}')", THIRD, denied=True)
     assert sql("select hours->>'mon' from cafes where name='Example A'", WRITER) == "07:00"
     assert sql("select (hours->>'tue') is null from cafes where name='Example A'", WRITER) == "t"
+    check_plan_choices(cafe, other)
     plan = sql(f"select (set_plan({TODAY}+1, '{cafe}')).id", RUNNER)
     assert sql(f"select (set_plan({TODAY}, '{other}', '{plan}')).id", WRITER) == plan
     assert sql(f"select cafe_id from plans where day={TODAY}", RUNNER) == other
@@ -347,9 +380,11 @@ def run():
     # accepts a visit ID and always uses the server's own time.
     sql("""create or replace function pg_catalog.now() returns timestamptz
         language sql stable as $$select current_setting('test.gift_clock')::timestamptz$$""")
-    def open_gift(person, visit=ids[0], instant="2026-12-25 05:00:00+00"):
+    midnight = "2026-12-17 05:00:00+00"
+    before = "2026-12-17 04:59:59+00"
+    def open_gift(person, visit=ids[0], instant=midnight):
         return sql(f"set test.gift_clock = '{instant}'; select claim_gift_opening('{visit}')", person)
-    def pending(person, visit=ids[0], instant="2026-12-25 05:00:00+00"):
+    def pending(person, visit=ids[0], instant=midnight):
         return sql(f"set test.gift_clock = '{instant}'; select gift_pending('{visit}')", person)
     for role in ["anon", "authenticated"]:
         sql("select * from usual_private.gift_openings", role=role, denied=True)
@@ -357,21 +392,25 @@ def run():
         sql(f"insert into usual_private.gift_openings values ('{WRITER}')", role=role, denied=True)
     sql(f"select claim_gift_opening('{ids[0]}')", role="anon", denied=True)
     sql(f"select gift_pending('{ids[0]}')", role="anon", denied=True)
-    assert pending(WRITER, instant="2026-12-25 04:59:59+00") == "f"
+    assert pending(WRITER, instant=before) == "f"
     assert pending(THIRD) == pending(RUNNER) == pending(WRITER, past) == "f"
     assert pending(WRITER) == pending(WRITER) == "t"  # Closing the app before display is retryable.
-    assert open_gift(WRITER, instant="2026-12-25 04:59:59+00") == "f"
+    assert open_gift(WRITER, instant=before) == "f"
     assert open_gift(THIRD) == open_gift(THIRD, uuid4()) == "f"
     assert open_gift(RUNNER) == open_gift(WRITER, past) == "f"
     assert sql("select count(*) from usual_private.gift_openings") == "0"
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         assert sorted(pool.map(open_gift, [WRITER, WRITER])) == ["f", "t"]
     assert pending(WRITER) == "f"
+    # Applying the eligibility change with an existing receipt must not
+    # re-open the gift, even at the former Christmas Day boundary.
+    sql((ROOT / "migrations" / "202612140002_gift_and_plans.sql").read_text())
+    assert pending(WRITER, instant="2026-12-25 05:00:00+00") == "f"
     assert open_gift(WRITER, instant="2026-12-28 14:00:00+00") == "f"
     sql(f"update visits set featured=false where id='{ids[0]}'; update visits set featured=true where id='{past}'")
     assert open_gift(WRITER, past) == "f"
     assert sql("select user_id from usual_private.gift_openings") == WRITER
-    print("PASS New York gift boundary, retryable recipient lookup and one acknowledgement across devices")
+    print("PASS Dec 17 New York gift boundary, recipient-only lookup and preserved acknowledgement across devices")
     check_plan_snapshot(cafe, other)
 
 

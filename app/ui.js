@@ -1,6 +1,6 @@
-import { cafeSearchUrl, greetingNY, nextMorningNY, openingTime, shareNudge, store, todayNY } from './store.js';
+import { cafeSearchUrl, giftDayNY, greetingNY, nextMorningNY, openingTime, shareNudge, store, todayNY } from './store.js';
 import { icon, postmark, stamp, sunburst } from './graphics.js';
-import { installPhotoGallery } from './gallery.js';
+import { installPhotoGallery, offlineJpegUrl } from './gallery.js';
 import { preparePhoto } from './photo.js';
 import { installVisitSheetSizing } from './visit-sheet.js';
 
@@ -49,7 +49,7 @@ function cardNote(v) {
 }
 const brand = '<span class="brand"><img src="./assets/bear-postmark.svg" width="39" height="39" alt=""><span>Our Usual</span></span>';
 const view = { page: 'today', date: todayNY(), automaticDate: true, giftVisitId: null, cafeId: null, month: '', linkedPlanId: null };
-let giftRequest = null, interaction = 0;
+let giftRequest = null, openingFromCode = false, interaction = 0;
 function leaveGift() {
   giftRequest = null;
   view.giftVisitId = null;
@@ -97,7 +97,7 @@ function shell() {
   document.querySelector('#phone-nav').innerHTML = nav;
   document.body.classList.toggle('signed-in', logged);
 }
-function featuredCard(v) {
+function featuredCard(v, gift = false) {
   const name = placeName(v), note = cardNote(v);
   const heading = h(name).replace(/ · (.+)$/, ' <span class="place-subtitle">$1</span>');
   const names = ['writer', 'runner'].map((role) => state.memberNames?.[role]);
@@ -115,10 +115,12 @@ function featuredCard(v) {
     icon('bookmark', 13)
   } ${first ? 'Our first morning' : 'A saved morning'}</span><span class="serial">Nº ${serial}</span></div>
         <h2 aria-label="${h(name)}">${heading}</h2><div class="memory-date">${icon('calendar', 15)} ${h(fullDate(v.date))}</div>
-        ${note.text ? `<blockquote>“${h(note.text)}”${note.signature ? ` <span class="note-signature">— ${h(note.signature)}</span>` : ''}</blockquote>` : ''}
-        <div class="memory-footer">${
-    action('visit', `Open morning ${icon('right', 16)}`, 'text-link', v.id)
-  }${postmark()}</div>
+        ${note.text ? `<blockquote>“${h(note.text)}”</blockquote>` : ''}
+        ${note.text && note.signature ? `<span class="note-signature">— ${h(note.signature)}</span>` : ''}
+        <div class="memory-footer">${gift
+          ? `<button type="button" class="open-postcard" data-action="visit" data-id="${h(v.id)}" aria-label="Open morning"></button>`
+          : action('visit', `Open morning ${icon('right', 16)}`, 'text-link', v.id)
+        }${postmark()}</div>
       </div>
     </div></article>`;
 }
@@ -128,7 +130,7 @@ function choice(type, cafes, showSuggestion) {
   let detail = usual ? 'Choose a favorite café' : 'Add a café you have in mind';
   if (usual && showSuggestion && cafes.length === 1) detail = c.name;
   if (!usual && c) detail = 'Pick a spot or add a café';
-  const opens = usual && showSuggestion && cafes.length === 1 ? hours(c, view.date, '') : '';
+  const opens = usual && cafes.length === 1 ? hours(c, view.date, '') : '';
   return `<button class="choice ${usual ? 'rose' : 'sage'}" data-action="pick" data-id="${type}">${
     stamp(usual ? 'coffee' : 'map')
   }<span class="choice-copy"><strong>${usual ? 'Our usual' : 'Somewhere new'}</strong><span>${
@@ -136,24 +138,41 @@ function choice(type, cafes, showSuggestion) {
   }</span>${opens ? `<small class="choice-hours">${icon('clock', 13)} ${h(opens)}</small>` : ''}</span><span class="circle-arrow">${icon('right', 19)}</span></button>`;
 }
 function dateChoice() {
-  return action(
-    'date',
-    `${icon('calendar', 15)} ${view.date === todayNY() ? 'Today, ' : ''}${shortDate(view.date)} ${
-      icon('down', 13)
-    }`,
-    'date-choice',
-  );
+  return `<button type="button" class="date-choice" data-action="date" aria-label="Change date, ${h(fullDate(view.date))}">${icon('calendar', 15)} ${view.date === todayNY() ? 'Today' : dateFormat(view.date, { weekday: 'short' })}, ${shortDate(view.date)} ${icon('down', 13)}</button>`;
 }
 function visitCard(v, i = 0) {
   const note = cardNote(v).text;
+  const photo = view.page === 'mornings' && !v.deleting && v.photos?.[0];
   const stampLabel = dateFormat(v.date, view.page === 'mornings' ? { weekday: 'short' } : { month: 'short' });
   return `<button class="archive-row tone-${i % 3}" data-action="visit" data-id="${
     h(v.id)
   }"><time class="date-stamp" datetime="${h(v.date)}" aria-label="${h(fullDate(v.date))}"><small>${stampLabel}</small><strong>${
     v.date.slice(8).replace(/^0/, '')
   }</strong></time><span class="row-copy"><strong>${h(placeName(v))}</strong>${note ? `<span>${h(note)}</span>` : ''}</span>${
-    icon('chevron', 15)
+    photo ? `<span class="archive-photo" data-photo="${h(photo.id)}" role="img" aria-label="Includes photos">${icon('photo', 17)}</span>` : icon('chevron', 15)
   }</button>`;
+}
+// Show a tiny print only for a photo already on this phone. Scrolling the
+// history must not download a library of full-resolution private images.
+const prints = new IntersectionObserver(entries => {
+  for (const entry of entries) {
+    if (!entry.isIntersecting) continue;
+    prints.unobserve(entry.target);
+    showPrint(entry.target).catch(() => {}); // The photo mark remains available.
+  }
+});
+async function showPrint(target) {
+  const bytes = await store.loadPhotoBytes(target.closest('button').dataset.id, target.dataset.photo, { cachedOnly: true });
+  if (!bytes || !target.isConnected) return;
+  const image = new Image();
+  image.src = offlineJpegUrl(bytes);
+  await image.decode();
+  if (!target.isConnected) return;
+  const print = document.createElement('canvas');
+  print.width = print.height = 120;
+  const size = Math.min(image.width, image.height);
+  print.getContext('2d').drawImage(image, (image.width - size) / 2, (image.height - size) / 2, size, size, 0, 0, 120, 120);
+  target.replaceChildren(print);
 }
 function savedPlanVisit(p) {
   return state.visits.find((v) => v.planId === p.id) || state.visits.find((v) => v.date === p.date);
@@ -173,10 +192,10 @@ function planCard(p) {
     p.date <= todayNY() ? action('save-plan', 'Save this morning', 'primary', p.id) : ''
   }${
     p.date >= todayNY() ? action('change-plan', 'Change plan', active ? 'text-link' : 'secondary', p.id) : ''
-  }${action('cancel-plan', 'Cancel plan', 'text-link', p.id)}</div></div>`;
+  }${p.date < todayNY() ? action('cancel-plan', 'Cancel plan', 'text-link', p.id) : ''}</div></div>`;
 }
-function morningPlanner(p, completed, remaining, now, gift) {
-  let title = gift ? 'Pick our next morning?' : view.automaticDate && view.date === now ? 'Where to this morning?' : 'Choose a café';
+function morningPlanner(p, completed, remaining, now) {
+  let title = view.automaticDate && view.date === now ? 'Where to this morning?' : 'Choose a café';
   if (completed) title = 'Our saved morning';
   else if (p) title = p.date === now ? 'Today’s plan' : (p.date > now ? 'Our next morning' : 'An earlier plan');
   const content = completed ? `<div id="shared-plan">${featuredCard(completed)}</div>` : p ? planCard(p) :
@@ -194,7 +213,21 @@ function morningPlanner(p, completed, remaining, now, gift) {
 function linkedMorningDate(id) {
   return state.visits.find(v => v.planId === id)?.date || plan(id)?.date;
 }
+function postcard(v, next, member, now) {
+  const holiday = now <= '2026-12-25';
+  const salutation = holiday ? 'Merry Christmas' : 'For you';
+  const title = member ? `${salutation}, <span><em>${h(member)}.</em> ${sunburst()}</span>` : salutation;
+  const invitation = next ? 'See our next morning' : 'Pick our next morning';
+  return `<section class="gift-opening">
+    <div class="greeting"><h1>${title}</h1></div>
+    ${featuredCard(v, true)}
+    ${action('from-postcard', invitation + ' ' + icon('right', 18), 'primary', next?.id)}
+  </section>`;
+}
 function today() {
+  // Keep the planner from flashing up behind a first sign-in while the server
+  // checks the receipt. A returning session and offline reading stay immediate.
+  if (openingFromCode && giftRequest) return '<p class="loading" role="status">Opening our mornings…</p>';
   const instant = new Date();
   const now = todayNY(instant);
   const greeting = greetingNY(instant);
@@ -204,6 +237,8 @@ function today() {
   const lead = member ? salutation : (christmas ? 'Merry' : 'Good');
   const ending = member || (christmas ? 'Christmas' : greeting.toLowerCase());
   const openPlans = state.plans.filter(p => !savedPlanVisit(p)).sort((a, b) => a.date.localeCompare(b.date));
+  const featured = view.giftVisitId && state.visits.find(v => v.featured && !v.deleting && v.id === view.giftVisitId);
+  if (featured) return postcard(featured, openPlans.find(p => p.date >= now), member, now);
   if (view.linkedPlanId) view.date = linkedMorningDate(view.linkedPlanId) || view.date;
   else if (view.automaticDate) {
     const upcoming = openPlans.find(p => p.date >= now);
@@ -211,21 +246,16 @@ function today() {
   }
   const p = openPlans.find(plan => plan.date === view.date);
   const completed = state.visits.find(v => v.date === view.date);
-  const featured = view.giftVisitId && state.visits.find(v => v.featured && v.id === view.giftVisitId);
-  const planner = morningPlanner(p, completed, openPlans.filter(other => other.date !== view.date), now, featured);
-  const memory = featured && featured.id !== completed?.id ? featuredCard(featured) : '';
-  const showPrint = !memory && !completed;
-  const recent = (featured
-    ? state.visits.filter(v => v.id !== featured?.id && v.id !== completed?.id)
-    : state.visits).slice(0, 2);
+  const planner = morningPlanner(p, completed, openPlans.filter(other => other.date !== view.date), now);
+  const recent = state.visits.filter(v => v.id !== completed?.id).slice(0, 2);
   const heading = `<div class="greeting"><div><div class="eyebrow date-line"><span></span>${
     h(dateFormat(now, { weekday: 'long', month: 'long', day: 'numeric' }))
   }</div><h1${christmas ? ' class="christmas-greeting"' : ''}>${lead} <span><em>${h(ending)}.</em> ${greeting === 'Evening' ? icon('moon', 29) : sunburst()}</span></h1></div><span class="locale">${
     icon('pin', 14)
   } West Village, NY</span></div>`;
-  const overview = showPrint
+  const overview = !completed
     ? `<div class="morning-sections everyday-home">${heading}<div class="neighborhood-print" aria-hidden="true"><img src="./assets/village-cafe.webp" alt=""></div>${planner}</div>`
-    : `${heading}<div class="morning-sections">${memory}${planner}</div>`;
+    : `${heading}<div class="morning-sections">${planner}</div>`;
   return `${overview}
   ${recent.length ? `<section class="recent-section"><div class="section-head"><h2>Recently saved</h2>${
     action('nav', `View all ${icon('right', 15)}`, 'text-link', 'mornings')
@@ -301,7 +331,7 @@ function login() {
     icon('lock', 14)
   } Private invitation</span><h1>Our <em>Usual.</em></h1>${
     store.configured
-      ? `<p id="gift-code-hint">Your gift code is just below the QR on your card.</p>
+      ? `<p id="gift-code-hint">Use the code below the QR on your card. Dashes are optional.</p>
       <form id="auth-form" method="post" data-form="gift-sign-in" autocomplete="off">
         <div class="gift-code-label"><label for="gift-code">Gift code</label><button type="button" id="gift-code-toggle" aria-controls="gift-code">Show code</button></div>
         <input id="gift-code" name="giftCode" type="password" aria-describedby="gift-code-hint gift-code-error" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="go" required>
@@ -310,6 +340,24 @@ function login() {
       : '<p class="subtle">The private invitation opens once the two accounts are configured.</p>'
   }${store.configured ? '' : action('demo', 'Explore the fictional demo', 'text-link')}</div></div></div>`;
 }
+// Keep one native, pasteable password field. Count the characters before
+// the caret so a correction in the first group doesn't jump to the end.
+function formatGiftCode(event) {
+  const input = event.target;
+  if (input.id !== 'gift-code' || event.isComposing) return;
+  const compact = value => value.toUpperCase().replace(/[\s-]/g, '');
+  const original = input.value;
+  const grouped = compact(original).match(/.{1,4}/g)?.join('-') || '';
+  if (original === grouped) return;
+  const count = compact(original.slice(0, input.selectionStart)).length;
+  let caret = count + Math.max(0, Math.floor((count - 1) / 4));
+  if (event.inputType === 'deleteContentForward' && grouped[caret] === '-') caret++;
+  input.value = grouped;
+  input.setSelectionRange(caret, caret);
+}
+main.addEventListener('input', formatGiftCode);
+main.addEventListener('compositionend', formatGiftCode);
+
 function render() {
   const identity = state.mode + '/' + (state.user?.id || '');
   if (identity !== oldUser) {
@@ -352,8 +400,10 @@ function render() {
       ? places()
       : today();
   if (lastMarkup !== html) {
+    prints.disconnect();
     main.innerHTML = html;
     main.prepend(pageStatus);
+    main.querySelectorAll('.archive-photo').forEach(node => prints.observe(node));
     lastMarkup = html;
   }
   if (sheet.open && sheetDetail?.type) {
@@ -365,7 +415,7 @@ function render() {
   main.removeAttribute('aria-busy');
 }
 function go(page, filter = null) {
-  view.linkedPlanId = null;
+  if (page !== 'today' || view.automaticDate) view.linkedPlanId = null;
   if (sheet.open) sheet.close();
   leaveGift();
   Object.assign(view, { page, cafeId: filter, month: '' });
@@ -575,7 +625,7 @@ function visitForm(v, p) {
     }" placeholder="A walk around the Village"></label><label>Your note <small>Optional</small><textarea rows="2" name="note" maxlength="500" placeholder="One thing you remember…">${
       h(v?.notes[state.user.role])
     }</textarea></label>${
-      state.user.role === 'runner' && todayNY() < '2026-12-25'
+      state.user.role === 'runner' && todayNY() < giftDayNY
         ? `<label class="check-row"><input type="checkbox" name="featured" ${
           v?.featured || (!v && !state.visits.length) ? 'checked' : ''
         }> Feature on the gift screen</label>` : ''
@@ -587,6 +637,54 @@ function visitForm(v, p) {
 }
 function morningDateInput(date) {
   return `<label>Morning date<input name="date" type="date" min="${todayNY()}" required value="${h(date)}"></label>`;
+}
+function planSubmit(label) {
+  return `<p class="map-hint" data-plan-hint hidden aria-live="polite"></p>${submit(label)}`;
+}
+function planOn(date) {
+  return state.plans.find(p => p.date === date && !savedPlanVisit(p));
+}
+function samePlan(a, b) {
+  return a?.id === b?.id && a?.date === b?.date && a?.cafeId === b?.cafeId;
+}
+function showPlanAction(form) {
+  const hint = form?.querySelector('[data-plan-hint]');
+  if (!hint || form.dataset.busy) return;
+  const button = form.querySelector('[type=submit]');
+  button.dataset.normal ||= button.innerHTML;
+  button.innerHTML = button.dataset.normal;
+  const day = form.elements.date.value;
+  const existing = planOn(day);
+  const other = existing?.id !== pickerContext.rid ? existing : undefined;
+  pickerContext.other = other;
+  hint.hidden = !other;
+  if (!other) return;
+  const name = cafe(other.cafeId)?.name || 'our café';
+  hint.textContent = `We already picked ${name} for ${shortDate(day)}.`;
+  if (pickerContext.rid) {
+    hint.textContent += ' Choose a different date.';
+    return;
+  }
+  const adding = form.dataset.form === 'cafe';
+  const selected = form.elements.cafeId?.value;
+  if (!adding && !selected) return;
+  const label = selected === other.cafeId ? 'View our plan' :
+    (adding ? 'Save café & replace ' : 'Replace ') + name;
+  button.innerHTML = h(label) + ' ' + icon('right', 16);
+}
+function planRequest(date) {
+  const { rid, original, other } = pickerContext;
+  const existing = planOn(date);
+  if (rid) {
+    if (!original || !samePlan(original, plan(rid))) throw Error('Our plan changed. Reopen it to make changes.');
+    if (existing && existing.id !== rid) throw Error('We already have a plan that day. Choose a different date.');
+  } else if (!samePlan(other, existing)) {
+    // The other phone changed this day while the picker was open. A second
+    // submission must explicitly name the new café before replacing it.
+    throw Error('Our plan changed. Check the date and café before saving.');
+  }
+  const target = rid ? original : other;
+  return { date, id: target?.id, expectedDay: target?.date, expectedCafeId: target?.cafeId };
 }
 function cafeForm(id, returnTo = '') {
   const c = cafe(id);
@@ -612,10 +710,11 @@ function cafeForm(id, returnTo = '') {
         }"></label>`
       ).join('')
     }</div></details><label class="check-row"><input type="checkbox" name="usual" ${usual ? 'checked' : ''}>
-    Include in “Our usual”</label></details>${submit(withPlan ? 'Save café &amp; plan' : 'Save place')}</form>
+    Include in “Our usual”</label></details>${withPlan ? planSubmit('Save café &amp; plan') : submit('Save place')}</form>
     ${withPlan && pickerContext.canReturn ? action('back-to-picker', 'Back to cafés', 'text-link') : ''}`,
     withPlan ? '' : 'Places',
   );
+  if (withPlan) showPlanAction(panel.querySelector('form'));
 }
 function openCafe(id) {
   const c = cafe(id);
@@ -633,7 +732,7 @@ function openCafe(id) {
     { type: 'cafe', id },
   );
 }
-function pickSheet(type, selected = '', rid = '', draftDate = '') {
+function pickSheet(type, selected = '', rid = '', draftDate = '', original = null) {
   const pid = rid && plan(rid);
   const preferredDate = draftDate || pid?.date || view.date;
   const today = todayNY();
@@ -645,7 +744,7 @@ function pickSheet(type, selected = '', rid = '', draftDate = '') {
     if (type === 'place') return c.id === selected;
     return true;
   });
-  pickerContext = { type, rid, date, selected, canReturn: options.length > 0 };
+  pickerContext = { type, rid, date, selected, original: original || pid, canReturn: options.length > 0 };
   if (!options.length) {
     cafeForm('', 'plan');
     return;
@@ -666,11 +765,13 @@ function pickSheet(type, selected = '', rid = '', draftDate = '') {
   openSheet(
     single ? single.name : title,
     `<form data-form="plan" data-id="${h(rid)}">${morningDateInput(date)}${choice}
-    ${submit(rid ? 'Save changes' : 'Save our plan')}</form>
+    ${planSubmit(rid ? 'Save changes' : 'Save our plan')}</form>
     <div class="picker-tools">${action('add-from-picker', icon('plus', 15) + ' Add a new café', 'text-link')}
-    <span ${single || selected ? '' : 'hidden'}>${action('edit-picker-cafe', 'Edit selected café', 'text-link')}</span></div>`,
+    <span ${single || selected ? '' : 'hidden'}>${action('edit-picker-cafe', 'Edit selected café', 'text-link')}</span></div>
+    ${rid ? `<div class="sheet-footer">${action('cancel-plan', 'Cancel plan', 'text-link', rid)}</div>` : ''}`,
     single ? title : '',
   );
+  showPlanAction(panel.querySelector('form'));
 }
 function settings() {
   const demo = state.mode === 'demo', status = store.pushStatus();
@@ -729,19 +830,26 @@ function setRoute() {
   view.cafeId = null;
   view.month = '';
 }
-async function showOpeningGift() {
+async function showOpeningGift(fromCode = false) {
   if (giftRequest || view.giftVisitId || !state.user || !state.online || document.hidden || sheet.open ||
       view.page !== 'today' || !view.automaticDate || new URL(location.href).searchParams.has('plan')) return;
   const pinned = state.visits.find(v => v.featured && !v.deleting);
   if (!pinned) return;
   const request = store.giftPending(pinned.id);
   giftRequest = request;
+  openingFromCode = fromCode && state.user.role === 'writer';
+  if (openingFromCode) render();
   const pending = await request;
   if (giftRequest !== request) return;
   giftRequest = null;
-  if (!pending || document.hidden || sheet.open || !visit(pinned.id)?.featured) return;
+  if (!pending || document.hidden || sheet.open || !visit(pinned.id)?.featured) {
+    if (openingFromCode) render();
+    return;
+  }
   view.giftVisitId = pinned.id;
   render();
+  window.scrollTo({ top: 0 });
+  main.focus({ preventScroll: true });
   // Only consume the opening after a visible card has had a chance to paint.
   // Interrupted checks and failed replies can then retry on the next Home visit.
   requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -751,9 +859,9 @@ async function showOpeningGift() {
     if (rect && rect.top < innerHeight && rect.bottom > 0) store.claimGiftOpening(pinned.id);
   }));
 }
-function openLanding() {
+function openLanding(fromCode = false) {
   if (new URL(location.href).searchParams.has('plan')) return followDeepLink();
-  return showOpeningGift();
+  return showOpeningGift(fromCode);
 }
 async function followDeepLink() {
   const target = new URL(location.href).searchParams.get('plan');
@@ -817,7 +925,9 @@ const handlers = {
       <form data-form="remove-cafe" data-id="${h(id)}">${submit('Remove café')}</form>${action('cafe', 'Keep café', 'text-link', id)}`);
   },
   'restore-cafe': async id => {
+    const owner = oldUser, started = interaction;
     await store.setCafeArchived(id, false);
+    if (owner !== oldUser || started !== interaction || !sheet.open) return;
     go('places');
     notify('Café restored.');
   },
@@ -829,6 +939,11 @@ const handlers = {
     go(id);
   },
   'settings': settings,
+  'from-postcard': id => {
+    const next = id && plan(id);
+    selectMorning(next?.date || nextMorningNY(new Date(), true), next?.id);
+    go('today');
+  },
   'visit': openVisit,
   'add-photo': photoForm,
   'open-photo': gallery.open,
@@ -848,7 +963,8 @@ const handlers = {
     pickerContext.selected = form.elements.cafeId.value;
     cafeForm('', 'plan');
   },
-  'back-to-picker': () => pickSheet(pickerContext.type, pickerContext.selected, pickerContext.rid, panel.querySelector('[name=date]').value),
+  'back-to-picker': () => pickSheet(pickerContext.type, pickerContext.selected, pickerContext.rid,
+    panel.querySelector('[name=date]').value, pickerContext.original),
   'edit-picker-cafe': () => {
     const form = panel.querySelector('[data-form=plan]');
     pickerContext.date = form.elements.date.value || pickerContext.date;
@@ -860,7 +976,7 @@ const handlers = {
   'plan-cafe': (id) => pickSheet('place', id),
   'cafe-history': (id) => go('mornings', id),
   'view-plan': (id) => {
-    selectMorning(plan(id).date);
+    selectMorning(plan(id).date, id);
     render();
     document.querySelector('#shared-plan')?.scrollIntoView({ block: 'center' });
   },
@@ -933,7 +1049,9 @@ document.addEventListener('click', async (e) => {
   if (!handler) return;
   const openingVisit = !sheet.open && button.dataset.action === 'visit';
   // A delayed gift response must never move the screen after someone starts using it.
+  const waiting = giftRequest && openingFromCode;
   giftRequest = null;
+  if (waiting) render();
   interaction++;
   button.disabled = true;
   try {
@@ -967,9 +1085,12 @@ document.addEventListener('change', (e) => {
   if (el.name === 'cafeId' && el.closest('[data-form="plan"]')) {
     panel.querySelector('.picker-tools > span').hidden = false;
   }
+  if (el.name === 'date' || el.name === 'cafeId') showPlanAction(el.form);
 });
 async function handleForm(form, values) {
   const id = form.dataset.id;
+  const signedInAs = oldUser;
+  const stillOpen = () => oldUser === signedInAs && form.isConnected && sheet.open;
   switch (form.dataset.form) {
     case 'delete-visit': {
       const owner = oldUser;
@@ -1008,26 +1129,31 @@ async function handleForm(form, values) {
     }
     case 'cancel-plan':
       await store.cancelPlan({ id, date: values.date, cafeId: values.cafeId });
+      if (!stillOpen()) break;
       selectMorning(values.date < todayNY() ? nextMorningNY() : values.date);
       go('today');
       notify('Plan canceled.');
       break;
     case 'remove-cafe':
       await store.setCafeArchived(id, true);
+      if (!stillOpen()) break;
       go('places');
       notify('Café removed from Places.');
       break;
     case 'plan': {
-      await store.setPlan({ id: id || undefined, date: values.date, cafeId: values.cafeId });
-      selectMorning(values.date);
+      const request = planRequest(values.date);
+      const alreadyChosen = !id && request.id && request.expectedCafeId === values.cafeId;
+      const planned = alreadyChosen ? request.id : await store.setPlan({ ...request, cafeId: values.cafeId });
+      if (!stillOpen()) break;
+      selectMorning(values.date, planned);
       go('today');
-      notify('Morning planned.');
+      if (!alreadyChosen) notify('Morning planned.');
       break;
     }
     case 'cafe': {
       const withPlan = form.dataset.return === 'plan';
-      const existingPlan = withPlan ? pickerContext.rid || undefined : undefined;
-      const signedInAs = oldUser;
+      const request = withPlan ? planRequest(values.date) : null;
+      const context = pickerContext;
       const hours = Object.fromEntries(days.filter((day) => values[day]).map((day) => [day, values[day]]));
       if (!id && !form.dataset.draftId) form.dataset.draftId = crypto.randomUUID();
       const saved = await store.saveCafe({
@@ -1039,9 +1165,9 @@ async function handleForm(form, values) {
         hours,
         usual: values.usual === 'on',
       });
-      if (oldUser !== signedInAs) break;
+      if (oldUser !== signedInAs || (!withPlan && !stillOpen())) break;
       if (form.dataset.return === 'selection') {
-        pickSheet(pickerContext.rid ? 'all' : 'place', saved, pickerContext.rid, pickerContext.date);
+        pickSheet(context.rid ? 'all' : 'place', saved, context.rid, context.date, context.original);
         notify('Café updated.');
         break;
       }
@@ -1052,12 +1178,14 @@ async function handleForm(form, values) {
       }
       // A retry after a connection error should reuse the café that was just saved.
       form.dataset.id = saved;
+      let planned;
       try {
-        await store.setPlan({ id: existingPlan, date: values.date, cafeId: saved });
+        planned = await store.setPlan({ ...request, cafeId: saved });
       } catch (error) {
         throw Error('Café saved. ' + error.message);
       }
-      selectMorning(values.date);
+      if (!stillOpen()) break;
+      selectMorning(values.date, planned);
       go('today');
       notify('Morning planned.');
       break;
@@ -1108,17 +1236,19 @@ async function handleForm(form, values) {
       render();
       break;
     case 'gift-sign-in':
-      await store.signInWithGiftCode(values.giftCode);
+    case 'verify': {
+      if (form.dataset.form === 'gift-sign-in') await store.signInWithGiftCode(values.giftCode);
+      else await store.signIn(pendingEmail, values.code);
       form.reset();
-      render();
-      await openLanding();
-      break;
-    case 'verify':
-      await store.signIn(pendingEmail, values.code);
       pendingEmail = '';
       render();
-      await openLanding();
+      if (!sheet.open) {
+        window.scrollTo({ top: 0 });
+        main.focus({ preventScroll: true });
+      }
+      await openLanding(true);
       break;
+    }
   }
 }
 document.addEventListener('submit', async (event) => {
@@ -1140,6 +1270,7 @@ document.addEventListener('submit', async (event) => {
     delete form.dataset.busy;
     btn.disabled = false;
     btn.innerHTML = label;
+    if (form.isConnected && sheet.open) showPlanAction(form);
   }
 });
 window.addEventListener('popstate', () => {
@@ -1154,7 +1285,10 @@ function refreshDay() {
   const next = todayNY();
   const changed = lastToday !== next;
   if (changed) {
-    if (view.date === lastToday) view.automaticDate = true;
+    if (view.date < next && !new URL(location.href).searchParams.has('plan')) {
+      view.automaticDate = true;
+      view.linkedPlanId = null;
+    }
     leaveGift();
   }
   lastToday = next;

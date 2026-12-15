@@ -10,6 +10,8 @@ const prefix = 'our-usual:' + basePath + ':' + apiBase + ':';
 const key = name => prefix + name;
 const photoFiles = photoCache(key('photos'));
 const roles = ['writer', 'runner'];
+// Keep the client-side precheck aligned with the server's gift_pending rule.
+export const giftDayNY = '2026-12-17';
 const weekdayKeys = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const dateFormatter = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -373,10 +375,11 @@ async function rpc(method, body, token) {
     return await request('/rest/v1/rpc/' + method, { method: 'POST', body, token });
   } catch (error) {
     const savingVisit = method === 'save_visit' || method === 'save_visit_checked';
-    if (method === 'set_plan' && error.message.includes('This café has been archived')) {
+    const savingPlan = method === 'set_plan' || method === 'set_plan_checked';
+    if (savingPlan && error.message.includes('This café has been archived')) {
       throw Error('This café was removed. Choose another or restore it in Settings.');
     }
-    if (error.code === '23505' && method === 'set_plan') {
+    if (error.code === '23505' && savingPlan) {
       throw Error('There is already a plan for this date. Choose another date or open the existing plan.');
     }
     if (error.code === '23505' && savingVisit) {
@@ -385,7 +388,10 @@ async function rpc(method, body, token) {
     if (error.code === '23503' && savingVisit && body.p_plan_id) {
       throw Error('This plan is no longer available. You can still save a morning in Our mornings.');
     }
-    if (error.code === 'P0002' && method === 'set_plan' && body.p_id) {
+    if (error.code === '40001' && savingPlan) {
+      throw Error('The plan has changed. Reopen it before making changes.');
+    }
+    if (error.code === 'P0002' && savingPlan && body.p_id) {
       throw Error('This plan is no longer available. Choose a café to plan again.');
     }
     throw error;
@@ -405,7 +411,7 @@ async function giftOpening(visitId, acknowledge) {
         return true;
       });
     }
-    if (!navigator.onLine || todayNY() < '2026-12-25') return false;
+    if (!navigator.onLine || todayNY() < giftDayNY) return false;
     const auth = await memberSession(user.id);
     if (!eligible()) return false;
     const result = await rpc(acknowledge ? 'claim_gift_opening' : 'gift_pending', { p_visit_id: visitId }, auth.access);
@@ -512,15 +518,20 @@ async function setCafeArchived(id, archived) {
   }));
 }
 
-async function setPlan({ date, cafeId, id }) {
+async function setPlan({ date, cafeId, id, expectedDay, expectedCafeId }) {
   requireMember();
   if (checkDate(date) < todayNY()) throw Error('Pick today or a future morning.');
   if (!state.cafes.some(c => c.id === cafeId)) throw Error('Choose a café.');
   if (state.mode === 'demo') return writeDemo(data => {
     const sameDay = data.plans.find(p => p.date === date);
     let plan = id ? data.plans.find(p => p.id === id) : sameDay;
-    if (id && !plan) throw Error('This plan could not be found.');
-    if (sameDay && sameDay !== plan) throw Error('There is already a plan for this date.');
+    if (id && (!plan || ((plan.date !== expectedDay || plan.cafeId !== expectedCafeId) &&
+        (plan.date !== date || plan.cafeId !== cafeId)))) {
+      throw Error('The plan has changed. Reopen it before making changes.');
+    }
+    if (sameDay && (sameDay !== plan || (!id && cafeId !== sameDay.cafeId))) {
+      throw Error('There is already a plan for this date. Open the existing plan to change it.');
+    }
     if (data.visits.some(v => v.date === date || (plan && v.planId === plan.id))) throw Error('This morning is saved. Edit it in Our mornings.');
     if (plan?.cafeId !== cafeId && data.cafes.find(c => c.id === cafeId)?.archived) {
       throw Error('This café has been archived. Pick another café or restore it in Settings.');
@@ -529,7 +540,9 @@ async function setPlan({ date, cafeId, id }) {
     Object.assign(plan, { date, cafeId });
     return plan.id;
   });
-  return afterWrite(token => rpc('set_plan', { p_day: date, p_cafe_id: cafeId, p_id: id || null }, token),
+  const fields = { p_day: date, p_cafe_id: cafeId, p_id: id || null };
+  if (id) Object.assign(fields, { p_expected_day: expectedDay ?? null, p_expected_cafe_id: expectedCafeId ?? null });
+  return afterWrite(token => rpc(id ? 'set_plan_checked' : 'set_plan', fields, token),
     (cached, row) => ({ plans: replaceRecord(cached.plans, planFromRow(row)) }));
 }
 
@@ -717,7 +730,7 @@ async function cachePhoto(ctx, cacheKey, blob, check = ctx.check) {
   await photoFiles(ctx.scope, files => files.put(bytes, cacheKey), check);
 }
 
-async function loadPhotoBytes(visitId, photoId) {
+async function loadPhotoBytes(visitId, photoId, { cachedOnly = false } = {}) {
   const ctx = photoContext(visitId);
   const photo = ctx.visit.photos?.find(p => p.id === photoId);
   if (!photo) throw Error('This photo is no longer here.');
@@ -730,7 +743,7 @@ async function loadPhotoBytes(visitId, photoId) {
   const cacheKey = ctx.cacheKey(photoId);
   const cached = await photoFiles(ctx.scope, files => files.get(cacheKey), check).catch(() => null);
   check();
-  if (cached) return cached;
+  if (cached || cachedOnly) return cached || null;
   if (ctx.scope === 'demo') throw Error('This demo photo is no longer on this device.');
   if (!navigator.onLine) throw Error('Connect to open this photo for the first time.');
   const auth = await memberSession(ctx.userId);
@@ -1016,7 +1029,7 @@ async function nudge(planId, kind) {
       });
       if (response?.status === 'unavailable') {
         return { status: 'unavailable', text,
-          message: `To receive nudges, ${recipient} can open Our Usual from their Home Screen and tap Settings → Enable notifications.` };
+          message: `${recipient} can’t receive notifications right now. Try Messages.` };
       }
       const [status, message] = nudgeResults[response?.status] || nudgeResults.uncertain;
       if (status === 'sent' && response.totalDevices > response.acceptedDevices) {

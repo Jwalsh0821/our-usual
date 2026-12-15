@@ -650,6 +650,20 @@ main {
   margin-left: auto;
   color: #89776b;
 }
+.archive-photo {
+  margin-left: auto;
+  flex: none;
+  color: var(--green);
+}
+.archive-photo canvas {
+  display: block;
+  width: 44px;
+  height: 44px;
+  border: 2px solid var(--card);
+  outline: 1px solid var(--line);
+  border-radius: 3px;
+  transform: rotate(2deg);
+}
 .date-stamp {
   flex: none;
   border: 1px solid #c1a8a2;
@@ -1515,6 +1529,7 @@ p.form-error {
 #gift-code {
   margin: 0 0 16px;
   min-height: 48px;
+  padding-inline: 8px;
   font: 400 1rem/1.45 var(--mono);
 }
 #auth-form > .primary {
@@ -1591,6 +1606,11 @@ p.form-error {
 @media (max-width: 660px) {
   :root {
     --phone-header-height: 62px;
+    /* Keep the last row above the fixed bar even with a two-line tab label. */
+    --phone-nav-space: calc(42px + 2rem + env(safe-area-inset-bottom, 0px));
+  }
+  :root:has(body.signed-in) {
+    scroll-padding-bottom: var(--phone-nav-space);
   }
   #header {
     border-bottom: 1px solid var(--wine-deep);
@@ -1664,7 +1684,10 @@ p.form-error {
     background: var(--wine);
   }
   main {
-    padding: 23px 17px 84px;
+    padding: 23px 17px max(23px, env(safe-area-inset-bottom, 0px));
+  }
+  .signed-in main {
+    padding-bottom: var(--phone-nav-space);
   }
   .greeting {
     margin-bottom: 15px;
@@ -1983,7 +2006,7 @@ p.form-error {
     font-size: 1.9rem;
   }
   #notice {
-    bottom: calc(64px + env(safe-area-inset-bottom));
+    bottom: var(--phone-nav-space);
   }
   .blank-card {
     padding: 20px;
@@ -2177,6 +2200,9 @@ p.form-error {
   }
 }
 @media (max-width: 360px) {
+  .welcome-body {
+    padding-inline: 12px;
+  }
   .header-inner {
     padding-inline: 12px;
     gap: 6px;
@@ -2224,4 +2250,118 @@ p.form-error {
 }
 .removed-places + .settings-block {
   margin-top: 14px;
+}
+
+/* One first opening, with the whole ticket still tappable. */
+.gift-opening {
+  --print-height: clamp(86px, calc(27svh - 80px), 164px);
+  max-width: 460px;
+  margin: auto;
+}
+.gift-opening .greeting {
+  margin: 0 0 clamp(12px, 2.5svh, 28px);
+}
+.gift-opening h1 {
+  font-size: clamp(1.95rem, 10.5vw, 2.85rem);
+  margin: 0;
+  line-height: 1.07;
+  overflow-wrap: anywhere;
+}
+.gift-opening .ticket {
+  grid-template-columns: minmax(0, 1fr);
+  padding: 0;
+}
+.gift-opening .picture {
+  grid-area: auto;
+  height: var(--print-height);
+  min-height: 0;
+  border: 0;
+  border-bottom: 1px dashed #b1a48a;
+}
+.gift-opening .picture img {
+  object-position: 50% 61%;
+}
+.gift-opening .print-caption {
+  display: block;
+  left: 16px;
+  bottom: 10px;
+  transform: rotate(-2deg);
+  font-size: 0.54rem;
+  padding: 2px 7px;
+}
+.gift-opening .ticket-wrap:before, .gift-opening .ticket-wrap:after {
+  top: var(--print-height);
+}
+.gift-opening .memory-copy {
+  display: flex;
+  padding: 14px 20px 13px;
+}
+.gift-opening .serial {
+  display: inline;
+}
+.gift-opening .card-meta {
+  margin-bottom: 6px;
+}
+.gift-opening .memory-copy > h2 {
+  font-size: 2.03rem;
+  letter-spacing: -0.055em;
+}
+.gift-opening .place-subtitle {
+  font-size: 0.66em;
+  margin-top: 0;
+}
+.gift-opening .memory-date {
+  font-size: 0.75rem;
+  margin-top: 6px;
+  gap: 5px;
+}
+.gift-opening blockquote {
+  margin: 10px 0 0;
+  padding: 13px 2px 0;
+  font-size: 1.3rem;
+  line-height: 1.3;
+  text-wrap: pretty;
+}
+.gift-opening .note-signature {
+  margin: 10px 0 3px;
+  font-size: 0.84rem;
+  max-width: calc(100% - 64px);
+  overflow-wrap: anywhere;
+}
+.gift-opening .memory-footer {
+  justify-content: flex-end;
+  margin-top: 0;
+}
+.gift-opening .note-signature + .memory-footer {
+  margin-top: -31px;
+}
+.gift-opening .postmark {
+  width: 56px;
+}
+.open-postcard {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: transparent;
+  border: 0;
+}
+.open-postcard:focus-visible {
+  outline-offset: -4px;
+}
+.gift-opening > .primary {
+  width: 100%;
+  margin-top: clamp(12px, 2.6svh, 24px);
+  font-size: 1rem;
+  min-height: 51px;
+  gap: 10px;
+}
+@media (max-height: 610px) {
+  .gift-opening { --print-height: 76px; }
+  .gift-opening > .primary { margin-top: 10px; min-height: 46px; }
+  .gift-opening h1 { font-size: 1.86rem; }
+  .gift-opening .memory-copy { padding: 10px 16px; }
+  .gift-opening .memory-copy > h2 { font-size: 1.65rem; }
+  .gift-opening blockquote { padding-top: 9px; font-size: 1.1rem; margin-top: 6px; }
+  .gift-opening .postmark { width: 45px; }
+  .gift-opening .note-signature + .memory-footer { margin-top: -25px; }
 }

@@ -59,7 +59,7 @@ test('the demo recipient sees the pinned gift just once, even after switching pe
 });
 
 test('private gift checks the New York date, server receipt and same signed-in account', async t => {
-  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-25T04:59:59Z') });
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-17T04:59:59Z') });
   const { config } = await import('../app/config.js');
   const original = { ...config }, online = navigator.onLine;
   t.after(() => {
@@ -87,7 +87,7 @@ test('private gift checks the New York date, server receipt and same signed-in a
   });
   navigator.onLine = true;
   assert.equal(await live.giftPending('first'), false);
-  assert.equal(await live.claimGiftOpening('first'), false); // Still Christmas Eve in New York.
+  assert.equal(await live.claimGiftOpening('first'), false); // Still Wednesday in New York.
   t.mock.timers.tick(1000);
   assert.equal(await live.claimGiftOpening('later'), false);
   navigator.onLine = false;
@@ -151,7 +151,7 @@ test('a test café can be archived and restored; only the intended unsaved plan 
   assert.equal(store.state.visits.find(v => v.id === past).cafeId, id);
   assert.equal(store.state.visits.find(v => v.id === past).notes.writer, 'Fictional note');
   await assert.rejects(store.setPlan({ date: movedDay, cafeId: id }), /archived/);
-  await store.setPlan({ id: planId, date: movedDay, cafeId: id });
+  await store.setPlan({ id: planId, date: movedDay, cafeId: id, expectedDay: originalDay, expectedCafeId: id });
   await assert.rejects(store.cancelPlan({ id: planId, date: originalDay, cafeId: id }), /plan has changed/);
   const plan = store.state.plans.find(p => p.id === planId);
   await store.cancelPlan(plan);
@@ -170,7 +170,11 @@ test('planning, saving once, correcting a visit, and keeping separate notes', as
   });
   const planId = await store.setPlan({ date, cafeId: 'little-linden' });
   store.switchRole('runner');
-  assert.equal(await store.setPlan({ date, cafeId }), planId);
+  await assert.rejects(store.setPlan({ date, cafeId }), /already a plan/);
+  const edit = { date, cafeId, id: planId, expectedDay: date, expectedCafeId: 'little-linden' };
+  assert.equal(await store.setPlan(edit), planId);
+  assert.equal(await store.setPlan(edit), planId);
+  await assert.rejects(store.setPlan({ ...edit, cafeId: 'little-linden' }), /plan has changed/);
   const stale = { date, planId, cafeId, expectedDay: date, expectedCafeId: 'little-linden' };
   await assert.rejects(store.saveVisit(stale), /plan has changed/);
   await assert.rejects(store.saveVisit({ ...stale, expectedDay: '1999-02-03', expectedCafeId: cafeId }), /plan has changed/);
@@ -319,7 +323,7 @@ test('private names refresh from membership, and each account sends either nudge
     const partner = person === 'writer' ? 'Sample B' : 'Sample A';
     assert.equal(unavailable.status, 'unavailable');
     assert.ok(unavailable.message.includes(partner));
-    assert.match(unavailable.message, /Home Screen.*Settings → Enable notifications/);
+    assert.match(unavailable.message, /can’t receive notifications.*Messages/);
     assert.deepEqual(sent.pop(), ['Bearer ' + person + '-access', { plan_id: 'current', kind: 'meet' }]);
   }
   navigator.onLine = false;
@@ -426,11 +430,11 @@ test('a shared date collision explains how to change the existing plan or visit'
     return Response.json({ code: '23505', message: 'duplicate key value violates unique constraint' }, { status: 409 });
   });
   const date = todayNY();
-  await assert.rejects(live.setPlan({ id: 'existing-plan', date, cafeId: 'a' }), /already a plan for this date/);
+  await assert.rejects(live.setPlan({ id: 'existing-plan', date, cafeId: 'a', expectedDay: date, expectedCafeId: 'b' }), /already a plan for this date/);
   await assert.rejects(live.saveVisit({ id: 'existing-visit', date, cafeId: 'a' }), /already saved.*Our mornings/);
   await assert.rejects(live.saveVisit({ planId: 'existing-plan', date: '1998-03-05', cafeId: 'a',
     expectedDay: date, expectedCafeId: 'original-cafe' }), /plan has changed/);
-  assert.deepEqual(calls, ['/rest/v1/rpc/set_plan', '/rest/v1/rpc/save_visit', '/rest/v1/rpc/save_visit_checked']);
+  assert.deepEqual(calls, ['/rest/v1/rpc/set_plan_checked', '/rest/v1/rpc/save_visit', '/rest/v1/rpc/save_visit_checked']);
 });
 
 test('a retried café draft recovers the original insert after a lost response', async t => {

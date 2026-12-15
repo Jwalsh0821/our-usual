@@ -61,7 +61,11 @@ test('recent history stays available on open, planned, and already-saved dates',
   await openAndCloseMemory(page);
   await selectDate(page, today);
   await page.getByRole('heading', { name: 'Our saved morning' }).waitFor();
-  await openAndCloseMemory(page);
+  assert.equal(await page.locator('.recent-section .archive-row').count(), 0);
+  await page.getByRole('button', { name: 'Open morning' }).click();
+  await page.getByRole('dialog').getByRole('heading', { name: cafe.name }).waitFor();
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await selectDate(page, unplanned);
   await openAndCloseMemory(page);
 });
 
@@ -69,6 +73,7 @@ test('a single gift memory appears once on arrival and moves into history when p
   const page = await openDemo(t, '2026-12-14', []);
   await page.getByRole('button', { name: 'Open morning' }).waitFor();
   assert.equal(await page.locator('.recent-section .archive-row').count(), 0);
-  await selectDate(page, unplanned);
+  await page.getByRole('button', { name: 'Pick our next morning' }).click();
+  await page.getByRole('button', { name: 'Change date, Wednesday, December 16, 2026' }).waitFor();
   await openAndCloseMemory(page);
 });

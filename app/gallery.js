@@ -3,7 +3,7 @@ import { store } from './store.js';
 
 // WebKit can reject local blob: URLs offline. Build the
 // image directly from the cached JPEG bytes without another resource request.
-function offlineJpegUrl(buffer) {
+export function offlineJpegUrl(buffer) {
   const bytes = new Uint8Array(buffer);
   let binary = '';
   for (let i = 0; i < bytes.length; i += 8192) {
